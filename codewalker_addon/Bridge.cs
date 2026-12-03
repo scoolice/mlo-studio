@@ -12,6 +12,11 @@
 //       Diagnostics: log the loaded interiors and where props named like
 //       `name` ended up.
 //   goto <tab> x <tab> y <tab> z
+//   frame <tab> cx <tab> cy <tab> cz <tab> ex <tab> ey <tab> ez
+//       Point the camera at the world box (centre, half-size), as view does.
+//   select <tab> room|portal|entity|none <tab> number
+//       Select that item of the loaded interior in CodeWalker (its position
+//       in the .ytyp; room 0 is limbo), which draws rooms' and portals' boxes.
 //   say <tab> text
 //       Show a note from MLO Studio over the 3D view for a few seconds.
 //   embed <tab> hwnd
@@ -169,6 +174,10 @@ namespace MloStudio.CodeWalker
                 case "goto":
                     Frame(new SharpDX.Vector3(F(f[1]), F(f[2]), F(f[3])), null);
                     break;
+                case "frame":  // like view's framing, on its own (MLO Studio's Fit view)
+                    Frame(new SharpDX.Vector3(F(f[1]), F(f[2]), F(f[3])),
+                          new SharpDX.Vector3(F(f[4]), F(f[5]), F(f[6])));
+                    break;
                 case "view":
                     var center = new SharpDX.Vector3(F(f[1]), F(f[2]), F(f[3]));
                     var size = new SharpDX.Vector3(F(f[4]), F(f[5]), F(f[6]));
@@ -194,6 +203,10 @@ namespace MloStudio.CodeWalker
                     MarkVisible();
                     Program.Log("shown inside MLO Studio, window " + f[1]);
                     break;
+                case "select":
+                    SelectInWorld(f.Length > 1 ? f[1] : "none",
+                                  f.Length > 2 ? int.Parse(f[2], CultureInfo.InvariantCulture) : -1);
+                    break;
                 case "tools":
                     DockTools(new IntPtr(long.Parse(f[1], CultureInfo.InvariantCulture)));
                     break;
@@ -207,6 +220,63 @@ namespace MloStudio.CodeWalker
                     break;
             }
         }
+
+        // Selects in CodeWalker what is selected in MLO Studio, so it's
+        // highlighted in 3D. Rooms and portals are otherwise invisible:
+        // selected, CodeWalker draws their box where the interior is placed.
+        // Numbers are positions in the .ytyp (room 0 is limbo).
+        void SelectInWorld(string kind, int i)
+        {
+            CW.GameFiles.MloInstanceData inst = null;
+            foreach (var y in ourProject?.YmapFiles ?? new System.Collections.Generic.List<CW.GameFiles.YmapFile>())
+                foreach (var e in y?.AllEntities ?? new CW.GameFiles.YmapEntityDef[0])
+                    if (inst == null && e?.MloInstance != null) inst = e.MloInstance;
+            var arch = inst?.MloArch;
+            object obj = null, parent = null;
+            switch (kind)
+            {
+                case "room": obj = At(arch?.rooms, i); parent = inst; break;
+                case "portal": obj = At(arch?.portals, i); parent = inst; break;
+                case "entity": obj = At(inst?.Entities, i); break;
+            }
+            if (obj == null && kind != "none")
+                Program.Log($"select: no {kind} {i} in what's loaded");
+            // Room and portal boxes sit on the walls, so the walls hide them.
+            // CodeWalker's "Mlo Instance" mode draws boxes through walls:
+            // use it while one is selected, then put the user's mode back.
+            SetMode(kind == "room" || kind == "portal");
+            if (obj is CW.GameFiles.MCMloRoomDef room)
+            {
+                // CodeWalker outlines a selected room with a box it works out
+                // from the room's contents (BBMin_CW), which doesn't move
+                // when the room does. Draw the room's own box instead.
+                var ms = CW.MapSelection.FromProjectObject(wf, room, parent);
+                ms.AABB = new SharpDX.BoundingBox(room.BBMin, room.BBMax);
+                wf.SelectItem(ms, false, true, false);
+            }
+            else
+                wf.SelectObject(obj, parent, false);
+        }
+
+        const string MloMode = "Mlo Instance";
+        string modeBefore;  // the user's selection mode, while we use MloMode
+
+        void SetMode(bool mlo)
+        {
+            if (!(WfField(wf, "SelectionModeComboBox") is ComboBox box)) return;
+            if (mlo && box.Text != MloMode)
+            {
+                modeBefore = box.Text;
+                box.Text = MloMode;  // CodeWalker switches mode when this changes
+            }
+            else if (!mlo && modeBefore != null)
+            {
+                if (box.Text == MloMode) box.Text = modeBefore;
+                modeBefore = null;
+            }
+        }
+
+        static object At<T>(T[] items, int i) => items != null && i >= 0 && i < items.Length ? (object)items[i] : null;
 
         static object WfField(CW.WorldForm wf, string name) =>
             typeof(CW.WorldForm).GetField(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)?.GetValue(wf);

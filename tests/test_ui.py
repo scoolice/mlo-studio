@@ -126,6 +126,20 @@ class ImportedInUi(unittest.TestCase):
         self.assertEqual(self.app.status["text"], "Sent to CodeWalker.")
         self.assertNotIn("disabled", self.app.view_btn.state())
 
+    def test_edits_update_the_3d_view_once_editing_pauses(self):
+        import time
+        from mlo_studio import cwview
+        self.app._cw_state = "on"  # pretend CodeWalker is in the pane
+        with mock.patch.object(self.app, "view_in_codewalker") as view, \
+             mock.patch.object(cwview, "send", return_value=True):
+            self.app.changed()
+            self.app.changed()  # a second edit straight after: still one update
+            end = time.time() + self.app.LIVE_DELAY / 1000 + 0.5
+            while time.time() < end:
+                self.app.update()
+                time.sleep(0.02)
+        view.assert_called_once_with(quiet=True)
+
     def _at(self, view, e):
         sx, sy = view.v2s(view.h(e.x, e.y), e.z)
         return SimpleNamespace(x=round(sx), y=round(sy))

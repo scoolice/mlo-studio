@@ -379,6 +379,9 @@ class App(tk.Tk):
         self.start_3d_var = tk.BooleanVar(value=self.settings.get("start_3d", True))
         vm.add_checkbutton(label="Start the 3D view when MLO Studio opens",
                            variable=self.start_3d_var, command=self._start_3d_changed)
+        self.live_3d_var = tk.BooleanVar(value=self.settings.get("live_3d", True))
+        vm.add_checkbutton(label="Update the 3D view as I edit",
+                           variable=self.live_3d_var, command=self._live_3d_changed)
         vm.add_separator()
         vm.add_command(label="Fit view", accelerator="F", command=self.fit_views)
         m.add_cascade(label="View", menu=vm)
@@ -541,11 +544,13 @@ class App(tk.Tk):
         self.props.show(obj)
         self.tabs.select(0)
         self.redraw_views()
+        self._send_selection()
 
     def changed(self):
         self.dirty = True
         self._update_title()
         self.refresh()
+        self._schedule_live_update()
 
     def refresh(self):
         self.redraw_views()
@@ -803,6 +808,8 @@ class App(tk.Tk):
         if self.four_views():
             self.front.fit_view()
             self.side.fit_view()
+            if self._cw_state == "on" and self.project.rooms:  # and point the 3D camera at it
+                cwview.send(["frame", *(f"{v:.3f}" for v in cwview.frame(self.project))])
 
     def _apply_layout(self):
         if self.four_views():
@@ -843,6 +850,7 @@ class App(tk.Tk):
         self.cw_msg_btn = ttk.Button(self.cw_msg, text="Start 3D view", command=self.start_3d_view)
         self._cw_state = "off"   # off / starting / on
         self._cw_result = []
+        self._live_id = None     # pending live update of the 3D view
         self._cw_since = 0.0
         self._cw_message("3D view\n\nCodeWalker shows your interior here. "
                          "Start it, then press F5 to show your changes.", button=True)
@@ -865,6 +873,33 @@ class App(tk.Tk):
         if (self.start_3d_var.get() and self.four_views() and self._cw_state == "off"
                 and cwconvert.supported() and setup_check.find_codewalker(self.settings)):
             self.start_3d_view()
+
+    def _live_3d_changed(self):
+        self.settings["live_3d"] = self.live_3d_var.get()
+        self._save_settings()
+
+    LIVE_DELAY = 500  # ms after the last edit before the 3D view updates
+
+    def _schedule_live_update(self):
+        """After an edit, send the project to the 3D view once editing pauses."""
+        if not (self._cw_state == "on" and self.live_3d_var.get()):
+            return
+        if self._live_id:
+            self.after_cancel(self._live_id)
+        self._live_id = self.after(self.LIVE_DELAY, self._live_update)
+
+    def _live_update(self):
+        self._live_id = None
+        if str(self.view_btn["state"]) == "disabled":  # still sending the last one
+            self._live_id = self.after(300, self._live_update)
+            return
+        self.view_in_codewalker(quiet=True)
+
+    def _send_selection(self):
+        """Highlight the selection in the 3D view (CodeWalker draws the box of
+        a selected room or portal)."""
+        if self._cw_state == "on":
+            cwview.send(cwview.selection_fields(self.project, self.selection))
 
     def _start_3d_changed(self):
         self.settings["start_3d"] = self.start_3d_var.get()
@@ -1012,6 +1047,7 @@ class App(tk.Tk):
                 messagebox.showerror(APP_NAME, err)
         else:
             self.set_status(msg)
+            self._send_selection()  # loading replaced the old selection: show it again
 
     # ------------------------------------------------------------ CodeWalker conversion
     def _codewalker_for_build(self):

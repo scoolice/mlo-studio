@@ -189,6 +189,17 @@ def open_3d_view(codewalker: str, host: int) -> None:
         start(addon_exe(codewalker), codewalker, embed=host)
 
 
+def selection_fields(p: Project, obj) -> list[str]:
+    """The `select` command for what's selected in MLO Studio: its position
+    in the .ytyp (rooms start at 1, after limbo)."""
+    for kind, items, first in (("room", p.rooms, 1), ("portal", p.portals, 0),
+                               ("entity", p.entities, 0)):
+        for i, item in enumerate(items):
+            if item is obj:
+                return ["select", kind, str(i + first)]
+    return ["select", "none"]
+
+
 def say(text: str) -> bool:
     """Shows a note over CodeWalker's view (one line)."""
     return send(["say", " ".join(text.split())])

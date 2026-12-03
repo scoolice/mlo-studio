@@ -39,6 +39,25 @@ Source engine tool with top/front/side/3D views). The plan:
 - The owner first said "a new project", then decided the add-on lives **in
   this repo**: "this is what MLO Studio will become".
 
+**Later on Dec 3 the owner widened it to a one-stop shop:** MLO Studio should
+also do the smaller Blender jobs: rooms with real walls, floors and ceilings,
+door openings, choosing a texture per surface, and placing props. Blender stays
+for anything bigger (curved walls, trim, custom models). Agreed plan, in order:
+
+1. **Spike:** generate one wall with a door-sized hole as `.ydr.xml` (visible)
+   and `.ybn.xml` (collision), convert with CodeWalker (as `cwconvert` already
+   does for `.ytyp`/`.ymap`), and check it in the 3D view, including
+   collision. This proves the approach before building on it.
+2. **Rooms with real walls:** each room gets floor, ceiling and walls, with
+   holes wherever a portal sits on a wall (moving the portal moves the hole,
+   live). Wall thickness and height are settings.
+3. **Textures per surface:** first from the game's own texture dictionaries
+   (nothing to ship), later the owner's own images.
+4. **Prop placement:** searchable prop browser, click to drop, snap to floor
+   or wall.
+5. **Doors in existing interiors** (cutting Rockstar's own wall mesh): last,
+   flat walls only. Until then the 24/7 back door goes through Blender.
+
 Earlier, on Dec 2, the owner rejected a pivot to a "sizing companion" for
 SwisserAI's builder. Don't remove builder features.
 
@@ -97,7 +116,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 123 tests
+python -m unittest discover -s tests -v        # 125 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -210,6 +229,20 @@ Built and working:
       shown later stay empty. `MarkVisible` sets the visible state flag back
       (reflection `Control.SetState`).
     - CodeWalker's Project window is hidden after loading while embedded.
+- **Live 3D updates and selection** (Dec 3, verified live: a room moved 2 m
+  in MLO Studio moved in CodeWalker about a second later):
+  - `App.changed()` debounces (`LIVE_DELAY`, 500 ms) and resends the project
+    quietly (setting `live_3d`, View > "Update the 3D view as I edit").
+  - `App.select()` and each successful view send `select <kind> <n>`
+    (`cwview.selection_fields`; rooms count from 1, limbo is 0). Fit view
+    sends `frame cx cy cz ex ey ez`.
+  - Hard-won facts: CodeWalker's own box for a selected room is `BBMin_CW`
+    (worked out from the room's contents, so it doesn't move with the room);
+    `SelectInWorld` sets the selection's `AABB` to the room's own box.
+    Selection boxes are depth-tested except in a few selection modes, and a
+    room's box sits on its walls, so it was hidden. While a room or portal is
+    selected the add-on switches CodeWalker to its "Mlo Instance" mode
+    (draws through walls) and puts the user's mode back after.
   - Not checked yet: keyboard focus going back from the 3D pane to the 2D
     views (canvases call `focus_force` on click), the `quit` path's log, the
     taskbar button that flashes for about 1 s at start, and the laptop's
@@ -231,13 +264,13 @@ Built and working:
    (see above). Check the open items listed there (keyboard focus, quit,
    laptop display scaling). Possible polish: show rooms and portals in
    CodeWalker, and draw wall outlines in the front and side views.
-2. **Automatic live updates.** Today the user presses F5 after each change.
-   Next: send automatically (debounced, e.g. 1 s after the last edit) when
-   CodeWalker is open. The full rebuild and conversion takes about 1 s, so
-   that may be enough. Patching the loaded `MloInstanceData` in place
-   (`ProjectForm.NewMloEntity` etc.) would only be needed for instant drags.
-3. **Selection sync both ways**: click in CodeWalker and the item is selected
-   in MLO Studio, and the reverse.
+2. ~~Automatic live updates~~ and ~~selection MLO Studio -> CodeWalker~~:
+   done (see "Live 3D updates and selection" above). Patching the loaded
+   `MloInstanceData` in place would only be needed for instant drags.
+3. **Selection the other way**: click in CodeWalker and the item is selected
+   in MLO Studio.
+3b. **The one-stop-shop plan** under "Direction" above (walls, doors,
+   textures, props) is the main next piece of work; start with its spike.
 4. **Separate copy per location** (the owner's 24/7 goal): **built Dec 3,
    not tested in game.** File > Make a copy for this location... renames the
    imported MLO. `Project.is_copy` (imported and the name differs, ignoring

@@ -121,6 +121,15 @@ class Show(unittest.TestCase):
 
 
 class ThreeDView(unittest.TestCase):
+    def test_selection_numbers_match_the_ytyp(self):
+        from mlo_studio.model import example_project
+        p = example_project()
+        self.assertEqual(cwview.selection_fields(p, p.rooms[1]), ["select", "room", "2"])  # 0 is limbo
+        self.assertEqual(cwview.selection_fields(p, p.portals[0]), ["select", "portal", "0"])
+        self.assertEqual(cwview.selection_fields(p, p.entities[-1]),
+                         ["select", "entity", str(len(p.entities) - 1)])
+        self.assertEqual(cwview.selection_fields(p, None), ["select", "none"])
+
     def test_start_passes_the_pane(self):
         with mock.patch.object(cwview.subprocess, "Popen") as popen:
             cwview.start("C:/a/addon.exe", "C:/cw", ["view", "1", "2"], embed=1234)

@@ -170,8 +170,14 @@ CodeWalker starts by itself in the 3D view when MLO Studio opens. It takes a
 few seconds to a minute to load the map. As soon as it's ready, your interior
 appears and the camera flies to it.
 
-After a change, press F5 (or click "View in CodeWalker"): the new version
-replaces the old one in a second or two. To fly around, click in the 3D view
+Your changes show up in the 3D view by themselves: about half a second after
+you stop editing (moving a room, typing a value...), the new version replaces
+the old one. You can turn this off with View > "Update the 3D view as I edit"
+and press F5 (or click "View in CodeWalker") when you want to see changes.
+
+Whatever you select in MLO Studio is selected in CodeWalker too. A selected
+room or doorway is outlined with a green box, drawn through the walls so you
+can see where it is. View > Fit view also moves the 3D camera to the interior. To fly around, click in the 3D view
 and use the mouse and the W, A, S, D keys. Click one of the other views
 before using MLO Studio's keys again (F5, Ctrl+S, the tool keys): while the 3D
 view has the keyboard, keys go to CodeWalker.
