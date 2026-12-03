@@ -11,9 +11,10 @@ from __future__ import annotations
 import math
 import tkinter as tk
 
-from .canvas import (AXIS, BG, GRID_MAJOR, GRID_MINOR, PORTAL_EXT, PORTAL_INT, ROOM_COLORS,
-                     SEL, _blend)
-from .model import Entity, Portal, Room
+from . import walls
+from .canvas import (AXIS, BG, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL_EXT, PORTAL_INT,
+                     ROOM_COLORS, SEL, WALL_EDGE, WALL_FILL, _blend)
+from .model import Entity, Opening, Portal, Room
 
 VIEWS = {
     "front": ("x", "Front  (X →  Z ↑)"),
@@ -130,6 +131,26 @@ class ElevationCanvas(tk.Canvas):
                 self.create_text(a[0] + 4, a[1] + 3, text=r.name, anchor="nw",
                                  fill="white" if r is sel else "#c8ccd4", font=("Segoe UI", 8))
 
+        # Walls MLO Studio makes, before the portals so they don't hide them.
+        for corners, z1, z2, _ in walls.room_wall_parts(p):  # the walls rooms make
+            hs = [self.h(x, y) for x, y in corners]
+            self.create_rectangle(*self.v2s(min(hs), z2), *self.v2s(max(hs), z1),
+                                  fill=_blend(WALL_FILL, BG, 0.5), outline="")
+        for e in self._entities():  # wall types, seen from this side
+            for h1, h2, z1, z2 in self._wall_spans(e):
+                self.create_rectangle(*self.v2s(h1, z2), *self.v2s(h2, z1), fill=WALL_FILL,
+                                      outline=SEL if e is sel else WALL_EDGE)
+
+        for o in self.project.openings:  # holes in the walls (doorways, windows)
+            h1, h2, z1, z2 = self._span(o)
+            a, b = self.v2s(h1, z2), self.v2s(h2, z1)
+            col = SEL if o is sel else OPENING
+            if b[0] - a[0] < 3:  # seen edge-on
+                mx = (a[0] + b[0]) / 2
+                self.create_line(mx, a[1], mx, b[1], fill=col, width=3, dash=(6, 3))
+            else:
+                self.create_rectangle(*a, *b, outline=col, width=2, dash=(2, 3))
+
         for pt in self._portals():
             h1, h2, z1, z2 = self._span(pt)
             a, b = self.v2s(h1, z2), self.v2s(h2, z1)
@@ -172,6 +193,18 @@ class ElevationCanvas(tk.Canvas):
         self.create_text(w - 10, 10, text=self.label, anchor="ne", fill="#8b929e",
                          font=("Segoe UI", 10, "bold"))
 
+    def _wall_spans(self, e):
+        """A placed wall's solid parts as (h1, h2, z1, z2) in this view; [] for
+        an ordinary prop."""
+        wall = walls.wall_of(self.project, e)
+        if wall is None:
+            return []
+        out = []
+        for corners, z1, z2, _ in walls.footprints(self.project, e, wall):
+            hs = [self.h(x, y) for x, y in corners]
+            out.append((min(hs), max(hs), z1, z2))
+        return out
+
     # ---------------------------------------------------------- resize handles
     def _face_on(self, pt) -> bool:
         """True if this view sees the portal's face: it runs along the view's
@@ -187,7 +220,8 @@ class ElevationCanvas(tk.Canvas):
         if isinstance(obj, Room) and obj in self._rooms():
             h1, h2, z1, z2 = self._span(obj)
             corners = [(h1, z1, 1, 1), (h2, z1, 2, 1), (h2, z2, 2, 2), (h1, z2, 1, 2)]
-        elif isinstance(obj, Portal) and obj in self._portals():
+        elif (isinstance(obj, Portal) and obj in self._portals()
+              or isinstance(obj, Opening) and obj in self.project.openings):
             h1, h2, z1, z2 = self._span(obj)
             if self._face_on(obj):
                 corners = [(h1, z1, 1, 1), (h2, z1, 2, 1), (h2, z2, 2, 2), (h1, z2, 1, 2)]
@@ -225,10 +259,16 @@ class ElevationCanvas(tk.Canvas):
         for e in reversed(self._entities()):
             if math.hypot(self.h(e.x, e.y) - hv, e.z - zv) <= tol:
                 return e
-        for pt in self._portals():
+        for e in reversed(self._entities()):
+            if any(h1 <= hv <= h2 and z1 <= zv <= z2 for h1, h2, z1, z2 in self._wall_spans(e)):
+                return e
+        here = []
+        for pt in self._portals() + self.project.openings:
             h1, h2, z1, z2 = self._span(pt)
             if h1 - tol <= hv <= h2 + tol and z1 - tol <= zv <= z2 + tol:
-                return pt
+                here.append(pt)
+        if here:  # a portal often covers an opening: keep the selected one (to drag it)
+            return self.app.selection if self.app.selection in here else here[0]
         hits = []
         for r in self._rooms():
             h1, h2, z1, z2 = self._span(r)
@@ -289,9 +329,9 @@ class ElevationCanvas(tk.Canvas):
         obj = d["obj"]
         if isinstance(obj, Room):
             obj.normalize()  # dragged past the opposite edge: still a proper box
+        if isinstance(obj, (Portal, Opening)) and obj.z1 > obj.z2:
+            obj.z1, obj.z2 = obj.z2, obj.z1
         if isinstance(obj, Portal):
-            if obj.z1 > obj.z2:
-                obj.z1, obj.z2 = obj.z2, obj.z1
             self.project.portal_moved(obj)
         self.app.changed()
 

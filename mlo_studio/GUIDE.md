@@ -203,6 +203,31 @@ is missing, a note explaining it appears over the 3D view.
 If the 3D view shows a message instead of CodeWalker, use its Start button,
 or View > "Restart the 3D view".
 
+### Walls, doors and windows without Blender
+
+For simple rooms, MLO Studio can build the shell itself:
+
+- Select a room and tick "Build walls, floor and ceiling". Walls sit on the
+  room's edges, so two rooms side by side share one wall. Set the walls'
+  thickness in the project settings (click empty space).
+- For a free-standing wall, add a wall type under Walls in the project
+  settings and place it like a prop. Turn it with its Heading.
+- Doors and windows are openings: pick "Draw opening" (O) and drag along a
+  wall. Select one to type its Width, Height and Bottom Z (raise the bottom
+  for a window), or drag its ends and handles. A Depth deeper than the wall
+  adds a frame that sticks out both sides, e.g. room for a garage door's
+  roller.
+- An opening is only a hole. To see through it in game, it needs a portal
+  as well: select the opening and click "Add a portal over this opening".
+  The two stay separate, so you can make the portal any size. A portal's
+  "Fit to the opening here" snaps it back to the opening.
+- If a portal sits right on an opening, click it again to switch between
+  the two.
+- View > "Lock the 3D view on the interior" keeps every room and portal
+  outlined in the 3D view while you work.
+
+The walls are plain plaster for now; textures come later.
+
 ## Step 6 - Build the resource
 
 Click Build resource (Ctrl+B) and pick a folder. You get:

@@ -46,12 +46,10 @@ for anything bigger (curved walls, trim, custom models). Agreed plan, in order:
 
 1. ~~**Spike:**~~ **done Dec 3 on the laptop**, seen in the 3D view: a wall with a
    door-sized hole, its collision, and the collision following the wall when
-   it moves. See "Walls MLO Studio makes" below. There's no UI for wall types
-   yet (the spike project was written by a script), and nothing has been
-   tested in game.
-2. **Rooms with real walls:** each room gets floor, ceiling and walls, with
-   holes wherever a portal sits on a wall (moving the portal moves the hole,
-   live). Wall thickness and height are settings.
+   it moves. See "Walls MLO Studio makes" below. Nothing tested in game.
+2. ~~**Rooms with real walls**~~: **done Dec 3** (see "Walls MLO Studio makes").
+   The owner decided that holes come from **openings**, which are separate from
+   portals and never linked to them.
 3. **Textures per surface:** first from the game's own texture dictionaries
    (nothing to ship), later the owner's own images.
 4. **Prop placement:** searchable prop browser, click to drop, snap to floor
@@ -130,7 +128,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 149 tests
+python -m unittest discover -s tests -v        # 175 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -330,9 +328,56 @@ Built and working:
     replace those entries, never add one. A project `.ybn` named like a
     visible MLO is also kept out of the world list. So a new interior's
     collision never shows; the world-space copy under another name does.
-  - Not done: a UI for wall types (the spike project was written by a
-    script), joining walls at corners, rooms that make their own walls
-    (plan step 2), and any test in game.
+  - **Later on Dec 3: UI, room walls and openings**, used by the owner in the
+    3D view. Decisions the owner made along the way:
+    - **Openings** (`model.Opening`, tool O, `Project.openings`) are the
+      only kind of door or window. They cut room walls and placed walls
+      (`walls.openings_on`, `_openings_through`). `depth` deeper than the
+      wall gives a boxed frame `meshgen.FRAME` (0.1 m) wide, sticking out
+      both sides (`Slab.frames`/`frame_boxes`; for a garage door's roller).
+      A raised `bottom` makes a window, framed underneath too. Openings
+      that are on no wall get a warning (`walls.stray_openings`).
+    - **Portals are never linked to openings.** There are one-off helpers
+      instead: "Fit to the opening here" on a portal
+      (`walls.opening_under`) and "Add a portal over this opening".
+    - **Wall types are plain walls** (`Project.walls`; width, height,
+      thickness). A placed wall is an entity in MLO Studio only: it's built
+      into the room shells (`placed_pieces`) and left out of the `.ytyp`
+      (`xmlgen.build_mlo_element`). Older types had a door of their own;
+      `walls.doors_to_openings` turns those into openings when the project
+      opens (`App._set_project`).
+  - **Rooms that build their own walls** (`Room.make_walls`,
+    `Project.wall_thickness`): `room_pieces` groups the walled rooms' edges
+    by line, cuts each line where coverage or height changes, merges
+    joined runs, and sticks the free ends of runs along X out by half the
+    thickness, which fills the outside corners. Walls are centred on the
+    edges, so neighbours share one wall. `shell_meshes` gives every face to
+    the room it faces, or to `LIMBO` (`<interior>_exterior`), by probing
+    2 cm out from its centre (`_room_at`, any room). Walled rooms add a
+    floor and ceiling, plus an underside and roof outside unless another
+    walled room is stacked there. Wall tops and bottoms that land inside a
+    walled room are dropped (they'd z-fight with its floor). Each shell is
+    one generated entity at the origin, in its room
+    (`walls.shell_entities`, added in `xmlgen`). Faces are flat-shaded
+    quads (`meshgen._face`), counter-clockwise from the normal.
+  - `meshgen.Slab` is a wall piece with any number of rectangular holes,
+    split into solid rectangles (`rects`). Its faces are front and back,
+    hole reveals, and its ends, top and bottom where solid.
+  - **Editing**: front and side views resize rooms, portals and openings by
+    handles (`ElevationCanvas._handles`). Portals and openings have
+    Width/Height/Bottom properties (`model._Upright`). A placed wall's
+    properties include its type's size (`wt_*` fields in `PropsPanel`) and
+    a "Make this wall its own type" button. When a portal sits on an
+    opening, a second plain click on it switches between them
+    (`PlanCanvas._line_hits`). View > "Lock the 3D view on the interior"
+    keeps the whole interior selected in CodeWalker (add-on `lock`
+    command), so every room and portal box shows.
+  - The add-on catches CodeWalker's own UI exceptions
+    (`Application.ThreadException` in `Program.Run`). Right-clicking the
+    interior used to crash `EditYmapEntityPanel` with a disposed TabControl
+    left over from a project the add-on had closed.
+  - Not done: textures (plan step 3), walls at angles other than
+    multiples of 90°, and any test in game.
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findmlo.ps1` finds which `.ytyp` defines an interior and which placement
     ymaps put interiors near a position;
@@ -355,10 +400,11 @@ Built and working:
    `MloInstanceData` in place would only be needed for instant drags.
 3. **Selection the other way**: click in CodeWalker and the item is selected
    in MLO Studio.
-3b. **The one-stop-shop plan** under "Direction" above (walls, doors,
-   textures, props) is the main next piece of work. The spike is done (see
-   "Walls MLO Studio makes"). Next: a UI to add wall types and place them,
-   then rooms that make their own walls, with holes at their portals.
+3b. **The one-stop-shop plan** under "Direction" above: walls, doors and
+   windows are done (see "Walls MLO Studio makes"). Next: textures per
+   surface, then prop placement. The owner also asked (Dec 3) for locking
+   things (e.g. room boxes) so they can't be dragged by accident, and for
+   undo.
 4. **Separate copy per location** (the owner's 24/7 goal): **built Dec 3,
    not tested in game.** File > Make a copy for this location... renames the
    imported MLO. `Project.is_copy` (imported and the name differs, ignoring

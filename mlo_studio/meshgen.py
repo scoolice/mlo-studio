@@ -1,7 +1,7 @@
 """Generate simple models and collisions as CodeWalker XML.
 
-The first piece of MLO Studio building walls itself (see HANDOFF.md, "the
-one-stop shop"): a straight wall with an optional door-sized hole, as
+MLO Studio building walls itself (see HANDOFF.md, "the one-stop shop"):
+straight wall pieces with rectangular holes (Slab), as
 
   * a model (.ydr.xml) with a small generated texture (.dds) embedded, and
   * a collision (.ybn.xml) made of boxes, which is what stops you walking
@@ -10,10 +10,6 @@ one-stop shop"): a straight wall with an optional door-sized hole, as
 CodeWalker converts both to the binary files FiveM streams (cwconvert).
 The XML follows what CodeWalker exports for Rockstar's own files
 (v_66_duct.ydr and v_shop_247.ybn from the 24/7 were the reference).
-
-A wall is built in its own space: X along the wall from 0 to `width`, Y
-through it from 0 (front) to `thickness` (back), Z up from the floor. The
-door hole goes from `door_x` to `door_x + door_width`, floor to `door_height`.
 """
 from __future__ import annotations
 
@@ -44,9 +40,155 @@ class Mesh:
         xs, ys, zs = zip(*self.positions)
         return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
 
+    def quads(self):
+        """Each quad as (corners, normal, uvs), in the order added."""
+        for i in range(0, len(self.positions), 4):
+            yield self.positions[i:i + 4], self.normals[i], self.uvs[i:i + 4]
+
+
+EPS = 1e-6
+
+
+def _face(m: Mesh, axis: int, sign: int, at: float, u1, u2, v1, v2):
+    """Adds an axis-aligned quad in the plane coordinate[axis] == at, facing
+    +axis (sign 1) or -axis (sign -1). It spans u1..u2 and v1..v2 on the
+    other two axes, in cyclic order (axis + 1, axis + 2), so the corners
+    below go counter-clockwise seen from +axis. UVs are 1 per metre."""
+    def pt(u, v):
+        p = [0.0, 0.0, 0.0]
+        p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3] = at, u, v
+        return tuple(p)
+    corners = [pt(u1, v1), pt(u2, v1), pt(u2, v2), pt(u1, v2)]
+    if sign < 0:
+        corners.reverse()
+    normal = tuple(float(sign) if i == axis else 0.0 for i in range(3))
+    # Walls (X and Y faces): along, and up the texture; floors: X and Y.
+    uv = {0: lambda c: (c[1], -c[2]), 1: lambda c: (c[0], -c[2]), 2: lambda c: (c[0], c[1])}[axis]
+    m.quad(corners, normal, [uv(c) for c in corners])
+
+
+FRAME = 0.1  # m: the border of a frame round an opening deeper than its wall
+
+
+@dataclass
+class Slab:
+    """A straight piece of wall with rectangular holes (doors, windows,
+    openings between rooms). X runs along it from 0 to `length`, Y through it
+    from `y1` (front) to `y2` (back), Z from `z1` to `z2`. Holes are
+    (x1, z1, x2, z2). Framed holes are (x1, z1, x2, z2, depth) deeper than
+    the slab: a boxed frame FRAME wide round the sides and top (and bottom,
+    off the floor) fills a hole that much bigger, sticking out both sides.
+    No two may overlap, frames included."""
+    length: float
+    z1: float
+    z2: float
+    y1: float
+    y2: float
+    holes: list = field(default_factory=list)
+    frames: list = field(default_factory=list)
+
+    def _frame_hole(self, f):
+        x1, z1, x2, z2, _ = f
+        sill = z1 > self.z1 + EPS  # a window: framed underneath too
+        return (x1 - FRAME, z1 - FRAME if sill else z1, x2 + FRAME, z2 + FRAME)
+
+    def frame_boxes(self):
+        """The frames as boxes (x1, y1, z1, x2, y2, z2): two jambs the full
+        height, a head over the opening and, for a window, a sill."""
+        mid = (self.y1 + self.y2) / 2
+        out = []
+        for f in self.frames:
+            x1, z1, x2, z2, depth = f
+            hx1, hz1, hx2, hz2 = self._frame_hole(f)
+            hz2 = min(hz2, self.z2)
+            ya, yb = mid - depth / 2, mid + depth / 2
+            parts = [(hx1, hz1, x1, hz2), (x2, hz1, hx2, hz2), (x1, z2, x2, hz2)]
+            if hz1 < z1 - EPS:
+                parts.append((x1, hz1, x2, z1))
+            out += [(a, ya, b, c, yb, d) for a, b, c, d in parts if c - a > EPS and d - b > EPS]
+        return out
+
+    def clipped_holes(self):
+        out = []
+        for x1, z1, x2, z2 in self.holes + [self._frame_hole(f) for f in self.frames]:
+            x1, x2 = max(min(x1, x2), 0.0), min(max(x1, x2), self.length)
+            z1, z2 = max(min(z1, z2), self.z1), min(max(z1, z2), self.z2)
+            if x2 - x1 > EPS and z2 - z1 > EPS:
+                out.append((x1, z1, x2, z2))
+        return sorted(out)
+
+    def rects(self):
+        """The solid parts in (x, z) as rectangles (x1, z1, x2, z2): the slab cut
+        at every hole's sides, minus the holes, with equal neighbours merged."""
+        holes = self.clipped_holes()
+        xs = sorted({0.0, self.length} | {h[0] for h in holes} | {h[2] for h in holes})
+        cols = []  # [x1, x2, [(z1, z2), ...]]
+        for a, b in zip(xs, xs[1:]):
+            if b - a <= EPS:
+                continue
+            pieces, z = [], self.z1
+            for c1, c2 in sorted((h[1], h[3]) for h in holes if h[0] <= a + EPS and h[2] >= b - EPS):
+                if c1 > z + EPS:
+                    pieces.append((z, c1))
+                z = max(z, c2)
+            if self.z2 > z + EPS:
+                pieces.append((z, self.z2))
+            if cols and cols[-1][2] == pieces and abs(cols[-1][1] - a) <= EPS:
+                cols[-1][1] = b
+            else:
+                cols.append([a, b, pieces])
+        return [(a, z1, b, z2) for a, b, pieces in cols for z1, z2 in pieces]
+
+    def solid_boxes(self):
+        """The solid parts as boxes (x1, y1, z1, x2, y2, z2), for collision:
+        the wall's, then the frames'."""
+        return [(x1, self.y1, z1, x2, self.y2, z2) for x1, z1, x2, z2 in self.rects()] + self.frame_boxes()
+
+    def mesh(self, m: Mesh | None = None, front=True, back=True, ends=True, top=True,
+             bottom=False) -> Mesh:
+        """The visible faces, added to `m`: the front (facing -Y) and back
+        (+Y), the holes' insides ("reveals"), and where solid, the ends, top and
+        bottom (left out by default: it sits on the floor)."""
+        m = m if m is not None else Mesh()
+        y1, y2, length = self.y1, self.y2, self.length
+        for x1, z1, x2, z2 in self.rects():
+            if front:
+                _face(m, 1, -1, y1, z1, z2, x1, x2)
+            if back:
+                _face(m, 1, 1, y2, z1, z2, x1, x2)
+            if ends and x1 <= EPS:
+                _face(m, 0, -1, 0.0, y1, y2, z1, z2)
+            if ends and x2 >= length - EPS:
+                _face(m, 0, 1, length, y1, y2, z1, z2)
+            if top and z2 >= self.z2 - EPS:
+                _face(m, 2, 1, z2, x1, x2, y1, y2)
+            if bottom and z1 <= self.z1 + EPS:
+                _face(m, 2, -1, z1, x1, x2, y1, y2)
+        for x1, z1, x2, z2 in self.clipped_holes():  # facing into the opening
+            if x1 > EPS:
+                _face(m, 0, 1, x1, y1, y2, z1, z2)
+            if x2 < length - EPS:
+                _face(m, 0, -1, x2, y1, y2, z1, z2)
+            if z2 < self.z2 - EPS:
+                _face(m, 2, -1, z2, x1, x2, y1, y2)
+            if z1 > self.z1 + EPS:
+                _face(m, 2, 1, z1, x1, x2, y1, y2)
+        for x1, fy1, z1, x2, fy2, z2 in self.frame_boxes():  # every side but one on the floor
+            _face(m, 1, -1, fy1, z1, z2, x1, x2)
+            _face(m, 1, 1, fy2, z1, z2, x1, x2)
+            _face(m, 0, -1, x1, fy1, fy2, z1, z2)
+            _face(m, 0, 1, x2, fy1, fy2, z1, z2)
+            _face(m, 2, 1, z2, x1, x2, fy1, fy2)
+            if z1 > self.z1 + EPS:
+                _face(m, 2, -1, z1, x1, x2, fy1, fy2)
+        return m
+
 
 @dataclass
 class Wall:
+    """A wall type: one straight wall with an optional door, placed in an
+    interior like any prop. Its own space: X along it from 0, Y through it
+    from 0 (front) to `thickness`, Z up from the floor."""
     width: float = 4.0
     height: float = 3.0
     thickness: float = 0.2
@@ -61,49 +203,24 @@ class Wall:
             return
         if self.door_width <= 0 or self.door_height <= 0:
             raise ValueError("The door's width and height must be above 0.")
-        if self.door_x < 0 or self.door_x + self.door_width > self.width:
+        if self.door_x < 0 or self.door_x + self.door_width > self.width + EPS:
             raise ValueError("The door must fit inside the wall's width.")
         if self.door_height >= self.height:
             raise ValueError("The door must be lower than the wall.")
 
+    def slab(self) -> Slab:
+        self.check()
+        holes = [] if self.door_x is None else [
+            (self.door_x, 0.0, self.door_x + self.door_width, self.door_height)]
+        return Slab(self.width, 0.0, self.height, 0.0, self.thickness, holes)
+
     def solid_boxes(self):
         """The solid parts as boxes (x1, y1, z1, x2, y2, z2): the whole wall,
-        or left of, right of and above the door."""
-        self.check()
-        w, h, t = self.width, self.height, self.thickness
-        if self.door_x is None:
-            return [(0.0, 0.0, 0.0, w, t, h)]
-        d1, d2, dh = self.door_x, self.door_x + self.door_width, self.door_height
-        boxes = [(0.0, 0.0, 0.0, d1, t, h), (d2, 0.0, 0.0, w, t, h), (d1, 0.0, dh, d2, t, h)]
-        return [b for b in boxes if b[3] - b[0] > 1e-6]  # a door at an end leaves no box there
+        or left of, above and right of the door."""
+        return self.slab().solid_boxes()
 
     def mesh(self) -> Mesh:
-        """The wall's visible faces. The bottom is left out (it sits on the floor)."""
-        m = Mesh()
-        w, h, t = self.width, self.height, self.thickness
-        for x1, _, z1, x2, _, z2 in self.solid_boxes():
-            # Front (y = 0, facing -Y) and back (y = t, facing +Y) of each part.
-            m.quad([(x1, 0, z1), (x2, 0, z1), (x2, 0, z2), (x1, 0, z2)], (0, -1, 0),
-                   [(x1, -z1), (x2, -z1), (x2, -z2), (x1, -z2)])
-            m.quad([(x2, t, z1), (x1, t, z1), (x1, t, z2), (x2, t, z2)], (0, 1, 0),
-                   [(-x2, -z1), (-x1, -z1), (-x1, -z2), (-x2, -z2)])
-        # Ends and top.
-        m.quad([(0, t, 0), (0, 0, 0), (0, 0, h), (0, t, h)], (-1, 0, 0),
-               [(-t, 0), (0, 0), (0, -h), (-t, -h)])
-        m.quad([(w, 0, 0), (w, t, 0), (w, t, h), (w, 0, h)], (1, 0, 0),
-               [(0, 0), (t, 0), (t, -h), (0, -h)])
-        m.quad([(0, 0, h), (w, 0, h), (w, t, h), (0, t, h)], (0, 0, 1),
-               [(0, 0), (w, 0), (w, t), (0, t)])
-        if self.door_x is not None:
-            # The door's sides and top (its "reveal"), facing into the opening.
-            d1, d2, dh = self.door_x, self.door_x + self.door_width, self.door_height
-            m.quad([(d1, 0, 0), (d1, t, 0), (d1, t, dh), (d1, 0, dh)], (1, 0, 0),
-                   [(0, 0), (t, 0), (t, -dh), (0, -dh)])
-            m.quad([(d2, t, 0), (d2, 0, 0), (d2, 0, dh), (d2, t, dh)], (-1, 0, 0),
-                   [(-t, 0), (0, 0), (0, -dh), (-t, -dh)])
-            m.quad([(d1, t, dh), (d2, t, dh), (d2, 0, dh), (d1, 0, dh)], (0, 0, -1),
-                   [(d1, t), (d2, t), (d2, 0), (d1, 0)])
-        return m
+        return self.slab().mesh()
 
 
 # ------------------------------------------------------------------ texture

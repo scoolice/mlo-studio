@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 import tkinter as tk
 
-from .model import Room, Portal, Entity, LIMBO
+from . import walls
+from .model import Room, Portal, Opening, Entity, LIMBO
 
 ROOM_COLORS = ["#4b7bec", "#20bf6b", "#a55eea", "#fd9644", "#2bcbba",
                "#eb3b5a", "#f7b731", "#778ca3"]
@@ -15,6 +16,9 @@ AXIS = "#5c6370"
 SEL = "#ffd32a"
 PORTAL_EXT = "#ff9f43"
 PORTAL_INT = "#54a0ff"
+WALL_FILL = "#8a8f98"   # walls MLO Studio makes
+WALL_EDGE = "#c8ccd4"
+OPENING = "#c56cf0"     # holes in those walls (doorways, windows)
 
 
 class PlanCanvas(tk.Canvas):
@@ -246,6 +250,28 @@ class PlanCanvas(tk.Canvas):
                     h = self.HANDLE / 2
                     self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
 
+        # The walls rooms make for themselves: the parts on the floor, so doorways show.
+        for corners, _, _, on_floor in walls.room_wall_parts(p):
+            if on_floor:
+                self.create_polygon(*[v for c in corners for v in self.w2s(*c)],
+                                    fill=WALL_FILL, outline="")
+        if isinstance(sel, Room) and sel.make_walls and id(sel) in vis:  # its outline over them
+            (x1, y1, _), (x2, y2, _) = sel.bounds()
+            corners = [self.w2s(x, y) for x, y in ((x1, y2), (x2, y2), (x2, y1), (x1, y1))]
+            self.create_polygon(*[c for pt in corners for c in pt], fill="", outline=SEL, width=3)
+            for hx, hy in corners:
+                h = self.HANDLE / 2
+                self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
+
+        for n, o in enumerate(p.openings, 1):  # holes in the walls (doorways, windows)
+            a, b = self.w2s(o.x1, o.y1), self.w2s(o.x2, o.y2)
+            self.create_line(*a, *b, fill=SEL if o is sel else OPENING, width=4, dash=(6, 3))
+            mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+            self.create_text(mx, my + 12, text=f"O{n}", fill=OPENING, font=("Segoe UI", 8, "bold"))
+            if o is sel:
+                for hx, hy in (a, b):
+                    self.create_oval(hx - 5, hy - 5, hx + 5, hy + 5, fill=SEL, outline="")
+
         for n, pt in enumerate(p.portals, 1):
             if not self._portal_visible(pt, vis):
                 continue
@@ -265,6 +291,16 @@ class PlanCanvas(tk.Canvas):
                 r = p.room_by_id(p.entity_room_id(e))
                 if r is not None and r.floor_id != self.level:
                     continue
+            wall = walls.wall_of(p, e)
+            if wall is not None:  # drawn as itself: the parts on the floor filled, so doors show
+                parts = walls.footprints(p, e, wall)
+                outline = [self.w2s(*c) for c in _hull([c for cs, *_ in parts for c in cs])]
+                for cs, _, _, on_floor in parts:
+                    if on_floor:
+                        self.create_polygon(*[v for c in cs for v in self.w2s(*c)],
+                                            fill=WALL_FILL, outline="")
+                self.create_polygon(*[v for pt in outline for v in pt], fill="",
+                                    outline=SEL if e is sel else WALL_EDGE, width=2 if e is sel else 1)
             sx, sy = self.w2s(e.x, e.y)
             col = "#7bed9f" if e.entity_set else "#dfe4ea"
             rad = 6
@@ -347,9 +383,11 @@ class PlanCanvas(tk.Canvas):
             a, b = pts[0], pts[2]
             self.create_text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, fill=SEL,
                              text=f"{abs(x1 - x0):g} x {abs(y1 - y0):g} m")
-        elif d["kind"] == "newportal":
+        elif d["kind"] in ("newportal", "newopening"):
             a, b = self.w2s(x0, y0), self.w2s(x1, y1)
             self.create_line(*a, *b, fill=SEL, width=5, dash=(6, 3))
+            self.create_text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 12, fill=SEL,
+                             text=f"{math.hypot(x1 - x0, y1 - y0):g} m")
 
     # ---------------------------------------------------------- hit testing
     def hit(self, sx, sy):
@@ -359,17 +397,24 @@ class PlanCanvas(tk.Canvas):
         for e in reversed(p.entities):
             if math.hypot(e.x - wx, e.y - wy) <= tol:
                 return e
-        best, bd = None, tol
-        for pt in p.portals:
-            d = _seg_dist(wx, wy, pt.x1, pt.y1, pt.x2, pt.y2)
-            if d <= bd:
-                best, bd = pt, d
-        if best:
-            return best
+        for e in reversed(p.entities):  # anywhere on a wall MLO Studio makes
+            wall = walls.wall_of(p, e)
+            if wall is not None and any(_in_quad(wx, wy, cs) for cs, *_ in walls.footprints(p, e, wall)):
+                return e
+        lines = self._line_hits(wx, wy, tol)
+        if lines:  # the selected one if it's here (so it can be dragged), else the nearest
+            return self.app.selection if self.app.selection in lines else lines[0]
         rooms = [r for r in self.visible_rooms() if r.contains_xy(wx, wy)]
         if rooms:
             return min(rooms, key=lambda r: r.width * r.depth)
         return None
+
+    def _line_hits(self, wx, wy, tol):
+        """Portals and openings near a point, nearest first. A portal usually
+        sits right on its opening: clicking again cycles between them."""
+        hits = [(_seg_dist(wx, wy, o.x1, o.y1, o.x2, o.y2), n, o)
+                for n, o in enumerate(self.project.portals + self.project.openings)]
+        return [o for d, _, o in sorted(hits, key=lambda h: (h[0], h[1])) if d <= tol]
 
     def _room_corner_at(self, r, sx, sy):
         (x1, y1, _), (x2, y2, _) = r.bounds()
@@ -402,24 +447,25 @@ class PlanCanvas(tk.Canvas):
                     sel.normalize()
                     self._drag = {"kind": "resize", "obj": sel, "corner": c}
                     return
-            if isinstance(sel, Portal):
+            if isinstance(sel, (Portal, Opening)):
                 for end, (px, py) in ((1, (sel.x1, sel.y1)), (2, (sel.x2, sel.y2))):
                     hx, hy = self.w2s(px, py)
                     if math.hypot(hx - ev.x, hy - ev.y) <= self.HANDLE:
                         self._drag = {"kind": "pend", "obj": sel, "end": end}
                         return
             obj = self.hit(ev.x, ev.y)
+            again = obj is not None and obj is sel  # a second click may switch (see on_up)
             self.app.select(obj)
             if obj is not None:
                 self._drag = {"kind": "move", "obj": obj, "start": (wx, wy),
-                              "orig": _coords(obj), "moved": False}
+                              "orig": _coords(obj), "moved": False, "again": again}
             return
 
         sx, sy = self.snap_point(wx, wy)
         if self.tool == "room":
             self._drag = {"kind": "newroom", "start": (sx, sy), "cur": (sx, sy)}
-        elif self.tool == "portal":
-            self._drag = {"kind": "newportal", "start": (sx, sy), "cur": (sx, sy)}
+        elif self.tool in ("portal", "opening"):
+            self._drag = {"kind": "new" + self.tool, "start": (sx, sy), "cur": (sx, sy)}
         elif self.tool == "entity":
             sx, sy = self.snap_point(wx, wy, edges=False)
             r = p.room_at(sx, sy)
@@ -441,7 +487,7 @@ class PlanCanvas(tk.Canvas):
             if math.hypot(ev.x - self._press[0], ev.y - self._press[1]) < self.DRAG_START:
                 return
             d["active"] = True
-        if kind in ("newroom", "newportal"):
+        if kind in ("newroom", "newportal", "newopening"):
             d["cur"] = self.snap_point(wx, wy)
         elif kind == "move":
             obj = d["obj"]
@@ -503,16 +549,34 @@ class PlanCanvas(tk.Canvas):
                 p.portals.append(pt)
                 self.app.select(pt)
                 self.app.changed()
+        elif kind == "newopening":
+            (x0, y0), (x1, y1) = d["start"], d["cur"]
+            if math.hypot(x1 - x0, y1 - y0) >= 0.2:
+                mid = p.room_at((x0 + x1) / 2, (y0 + y1) / 2)
+                base = mid.z1 if mid else self._default_heights()[0]
+                o = Opening(x0, y0, x1, y1, base, base + 2.2, depth=p.wall_thickness)
+                p.openings.append(o)
+                self.app.select(o)
+                self.app.changed()
         elif kind == "resize" and d.get("active"):
             d["obj"].normalize()
             self.app.changed()
         elif kind == "pend" and d.get("active"):
-            p.portal_moved(d["obj"])
+            if isinstance(d["obj"], Portal):
+                p.portal_moved(d["obj"])
             self.app.changed()
         elif kind == "move" and d["moved"]:
             if isinstance(d["obj"], Portal):
                 p.portal_moved(d["obj"])
             self.app.changed()
+        elif kind == "move" and d.get("again") and not d.get("active"):
+            # A second plain click on a portal or opening: the next one there.
+            here = self._line_hits(*d["start"], 8 / self.scale)
+            if d["obj"] in here and len(here) > 1:
+                nxt = here[(here.index(d["obj"]) + 1) % len(here)]
+                self.app.select(nxt)
+                self.app.set_status(f"Selected the {type(nxt).__name__.lower()} here "
+                                    "(click again for the other).")
         self.app.redraw_views()
 
     def _default_heights(self):
@@ -574,3 +638,28 @@ def _seg_dist(px, py, x1, y1, x2, y2):
         return math.hypot(px - x1, py - y1)
     t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L2))
     return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _in_quad(px, py, corners) -> bool:
+    """Inside a convex quad (corners in order, either direction)?"""
+    sides = []
+    for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
+        sides.append((bx - ax) * (py - ay) - (by - ay) * (px - ax) >= 0)
+    return all(sides) or not any(sides)
+
+
+def _hull(pts):
+    """Convex hull, counter-clockwise (a placed wall's outline)."""
+    pts = sorted(set(pts))
+    if len(pts) < 3:
+        return pts
+
+    def half(seq):
+        out = []
+        for p in seq:
+            while len(out) >= 2 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                     - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0:
+                out.pop()
+            out.append(p)
+        return out
+    return half(pts)[:-1] + half(reversed(pts))[:-1]

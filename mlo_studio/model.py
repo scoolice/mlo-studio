@@ -42,6 +42,7 @@ class Room:
     id: str = field(default_factory=new_id)
     raw: str = ""
     orig: dict = field(default_factory=dict)
+    make_walls: bool = False  # MLO Studio builds its walls, floor and ceiling (walls.py)
     # The box stored in the imported file, [x1, y1, z1, x2, y2, z2], when it
     # disagreed with the room's walls and the room is shown where its walls are.
     file_box: list | None = None
@@ -78,8 +79,51 @@ class Room:
                 (max(self.x1, self.x2), max(self.y1, self.y2), self.z2))
 
 
+class _Upright:
+    """A flat upright rectangle drawn as a line in the top view, from
+    (x1, y1) to (x2, y2), from z1 up to z2: portals and openings."""
+
+    @property
+    def length(self) -> float:
+        return math.hypot(self.x2 - self.x1, self.y2 - self.y1)
+
+    @property
+    def width(self) -> float:
+        return self.length
+
+    @width.setter
+    def width(self, w: float) -> None:
+        """Resizes it around its middle (along X if it has no length)."""
+        if w <= 0:
+            return
+        L = self.length
+        dx, dy = ((self.x2 - self.x1) / L, (self.y2 - self.y1) / L) if L > 1e-9 else (1.0, 0.0)
+        cx, cy = (self.x1 + self.x2) / 2, (self.y1 + self.y2) / 2
+        self.x1, self.y1 = cx - dx * w / 2, cy - dy * w / 2
+        self.x2, self.y2 = cx + dx * w / 2, cy + dy * w / 2
+
+    @property
+    def height(self) -> float:
+        return abs(self.z2 - self.z1)
+
+    @height.setter
+    def height(self, h: float) -> None:
+        """Keeps the bottom where it is (a door stays on the floor)."""
+        if h > 0:
+            self.z1, self.z2 = min(self.z1, self.z2), min(self.z1, self.z2) + h
+
+    @property
+    def bottom(self) -> float:
+        return min(self.z1, self.z2)
+
+    @bottom.setter
+    def bottom(self, z: float) -> None:
+        """Moves it up or down, keeping its height (a window's sill)."""
+        self.z1, self.z2 = z, z + self.height
+
+
 @dataclass
-class Portal:
+class Portal(_Upright):
     x1: float
     y1: float
     x2: float
@@ -94,10 +138,6 @@ class Portal:
     id: str = field(default_factory=new_id)
     raw: str = ""
     orig: dict = field(default_factory=dict)
-
-    @property
-    def length(self) -> float:
-        return math.hypot(self.x2 - self.x1, self.y2 - self.y1)
 
     def left_normal(self):
         """Unit XY normal on the left of the line x1,y1 -> x2,y2."""
@@ -115,6 +155,24 @@ class Portal:
 
 def _reverse_quad(c):
     return [c[1], c[0], c[3], c[2]]
+
+
+@dataclass
+class Opening(_Upright):
+    """A hole MLO Studio cuts in the walls rooms build (Room.make_walls): a
+    doorway, or a window with its bottom (z1) off the floor. It sits on a
+    wall, from (x1, y1) to (x2, y2). Separate from portals: a portal covers
+    an opening so the game draws what's on the other side. `depth` deeper
+    than the wall gives the opening a boxed frame sticking out both sides
+    (e.g. for a roll-up garage door); shallower counts as the wall's."""
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    z1: float = 0.0
+    z2: float = 2.2
+    depth: float = 0.2
+    id: str = field(default_factory=new_id)
 
 
 @dataclass
@@ -154,6 +212,7 @@ class Project:
     assets_folder: str = ""              # folder with your .ydr/.ybn/.ytd
     collision: str = ""                  # the interior's collision .ybn (no extension), "" = none
     walls: dict = field(default_factory=dict)  # wall types MLO Studio makes: name -> meshgen.Wall settings
+    wall_thickness: float = 0.2          # walls of rooms with make_walls, centred on their edges
     # Map underlay: a north-up top-down image placed in WORLD coordinates.
     underlay_path: str = ""
     underlay_x: float = 0.0              # world X of the image's top-left pixel
@@ -162,6 +221,7 @@ class Project:
     underlay_visible: bool = True
     rooms: list = field(default_factory=list)
     portals: list = field(default_factory=list)
+    openings: list = field(default_factory=list)  # holes in the walls rooms build (Opening)
     entities: list = field(default_factory=list)
     entity_sets: list = field(default_factory=list)
     # Set when imported from an existing .ytyp (see the note at the top).
@@ -295,7 +355,7 @@ class Project:
         return f"{base}{i}"
 
     def remove(self, obj) -> None:
-        for lst in (self.rooms, self.portals, self.entities):
+        for lst in (self.rooms, self.portals, self.openings, self.entities):
             if obj in lst:
                 lst.remove(obj)
         if isinstance(obj, Room):
@@ -336,9 +396,10 @@ class Project:
         d = dict(d)
         d.pop("version", None)
         p = cls(**{k: v for k, v in d.items()
-                   if k not in ("rooms", "portals", "entities", "entity_sets")})
+                   if k not in ("rooms", "portals", "openings", "entities", "entity_sets")})
         p.rooms = [Room(**r) for r in d.get("rooms", [])]
         p.portals = [Portal(**x) for x in d.get("portals", [])]
+        p.openings = [Opening(**x) for x in d.get("openings", [])]
         p.entities = [Entity(**x) for x in d.get("entities", [])]
         p.entity_sets = [EntitySet(**x) for x in d.get("entity_sets", [])]
         return p

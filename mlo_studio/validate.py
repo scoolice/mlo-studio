@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 
 from .model import Project, Room, Portal, Entity, LIMBO, UNLISTED
+from . import walls
 from .cwbridge import room_values, portal_values, entity_values
 
 ERROR, WARN, INFO = "error", "warning", "info"
@@ -65,6 +66,14 @@ def _validate(p: Project) -> list[Issue]:
         elif not NAME_RE.match(val):
             add(ERROR, f"{label} '{val}' should only use a-z, 0-9 and _.",
                 hint="Upper case, spaces and dashes cause hash/lookup problems.")
+    if any(r.make_walls for r in p.rooms) and p.wall_thickness <= 0:
+        add(ERROR, "Wall thickness must be above 0 for rooms that build their own walls.",
+            hint="Click empty space and set Wall thickness (0.2 m is usual).")
+    elif p.wall_thickness > 0:
+        for o in walls.stray_openings(p):
+            add(WARN, "This opening isn't on a wall, so it doesn't cut a hole.", o,
+                hint="Draw openings on the edge of a room with 'Build walls, floor and "
+                     "ceiling' ticked.")
     if p.is_copy and not p.placement_raw:
         add(WARN, f"This is a copy of '{p.mlo_orig.get('name')}', but it isn't placed anywhere.",
             hint="Import the original's placement with File > Import placement from "

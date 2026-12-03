@@ -23,6 +23,9 @@
 //       Show CodeWalker inside that window (MLO Studio's 3D pane).
 //   tools <tab> hwnd
 //       Show CodeWalker's tools panel inside that window (MLO Studio's sidebar).
+//   lock <tab> 1|0
+//       Keep the whole interior selected (all rooms and portals outlined),
+//       ignoring select commands and right-clicks, or stop.
 //   pick <tab> file
 //       Wait for a click in the 3D view, then write the world point under it
 //       (the ground or a building) to `file` as "x y z". Without a file,
@@ -203,6 +206,7 @@ namespace MloStudio.CodeWalker
                     var key = string.Join("|", files.Select(x => Path.GetFileName(x).ToLowerInvariant()));
                     if (key != lastViewed) Frame(center, size);
                     lastViewed = key;
+                    if (locked) ApplyLock();  // the reloaded interior is a new object
                     wf.ShowSubtitle("Showing " + string.Join(", ", files.Select(Path.GetFileName)), 4f);
                     break;
                 case "probe":  // diagnostics: log where CodeWalker put props named like f[1]
@@ -223,6 +227,10 @@ namespace MloStudio.CodeWalker
                     break;
                 case "tools":
                     DockTools(new IntPtr(long.Parse(f[1], CultureInfo.InvariantCulture)));
+                    break;
+                case "lock":
+                    locked = f.Length > 1 && f[1] == "1";
+                    ApplyLock();
                     break;
                 case "pick":
                     pickReply = f.Length > 1 && f[1].Length > 0 ? f[1] : null;
@@ -318,10 +326,8 @@ namespace MloStudio.CodeWalker
         // Numbers are positions in the .ytyp (room 0 is limbo).
         void SelectInWorld(string kind, int i)
         {
-            CW.GameFiles.MloInstanceData inst = null;
-            foreach (var y in ourProject?.YmapFiles ?? new System.Collections.Generic.List<CW.GameFiles.YmapFile>())
-                foreach (var e in y?.AllEntities ?? new CW.GameFiles.YmapEntityDef[0])
-                    if (inst == null && e?.MloInstance != null) inst = e.MloInstance;
+            if (locked) return;  // the interior stays selected (lock)
+            var inst = OurInterior()?.MloInstance;
             var arch = inst?.MloArch;
             object obj = null, parent = null;
             switch (kind)
@@ -347,6 +353,45 @@ namespace MloStudio.CodeWalker
             }
             else
                 wf.SelectObject(obj, parent, false);
+        }
+
+        // The interior MLO Studio sent: the placement's entity with an MLO instance.
+        CW.GameFiles.YmapEntityDef OurInterior()
+        {
+            foreach (var y in ourProject?.YmapFiles ?? new System.Collections.Generic.List<CW.GameFiles.YmapFile>())
+                foreach (var e in y?.AllEntities ?? new CW.GameFiles.YmapEntityDef[0])
+                    if (e?.MloInstance != null) return e;
+            return null;
+        }
+
+        // The lock (MLO Studio's View > Lock the 3D view on the interior): the
+        // whole interior stays selected in "Mlo Instance" mode, which draws
+        // every room's and portal's box, and right-click selecting is off, so
+        // the outlines stay while things are moved. Re-applied after each view.
+        bool locked;
+        bool? mouseSelectBefore;
+
+        void ApplyLock()
+        {
+            var mouse = WfField(wf, "MouseSelectCheckBox") as CheckBox;
+            if (locked)
+            {
+                SetMode(true);
+                if (mouse != null)
+                {
+                    if (mouseSelectBefore == null) mouseSelectBefore = mouse.Checked;
+                    mouse.Checked = false;
+                }
+                var interior = OurInterior();
+                if (interior != null) wf.SelectObject(interior, null, false);
+            }
+            else
+            {
+                if (mouse != null && mouseSelectBefore != null) mouse.Checked = mouseSelectBefore.Value;
+                mouseSelectBefore = null;
+                SetMode(false);
+                wf.SelectObject(null);
+            }
         }
 
         const string MloMode = "Mlo Instance";

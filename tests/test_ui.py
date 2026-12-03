@@ -257,6 +257,124 @@ class ImportedInUi(unittest.TestCase):
         self.assertAlmostEqual(max(pt.x1, pt.x2), self.app.canvas.snapv(r.x1 + 2.5), places=6)
         self.assertAlmostEqual(pt.y2, r.y1, places=6)
 
+    def test_portal_width_and_height_fields(self):
+        from mlo_studio.model import Portal, LIMBO
+        r = self.p.rooms[0]
+        pt = Portal(r.x1 + 1, r.y1, r.x1 + 2, r.y1, r.z1, r.z1 + 2.0, r.id, LIMBO)
+        self.p.portals.append(pt)
+        self.app.select(pt)
+        self.app.update()
+        props = self.app.props
+        props.vars["width"][0].set("1.4")
+        props._apply("width", "float")
+        props.vars["height"][0].set("2.3")
+        props._apply("height", "float")
+        self.assertAlmostEqual(pt.x1, r.x1 + 0.8, places=6)  # widened around its middle
+        self.assertAlmostEqual(pt.x2, r.x1 + 2.2, places=6)
+        self.assertEqual((pt.y1, pt.y2), (r.y1, r.y1))
+        self.assertAlmostEqual(pt.z1, r.z1, places=9)        # still on the floor
+        self.assertAlmostEqual(pt.z2, r.z1 + 2.3, places=6)
+        props.vars["width"][0].set("0")                        # ignored, not a 0 m door
+        props._apply("width", "float")
+        self.assertAlmostEqual(pt.width, 1.4, places=6)
+
+    def test_draw_opening_and_switch_to_the_portal_on_it(self):
+        from mlo_studio.model import Opening, Portal, LIMBO
+        c, r = self.app.canvas, self.p.rooms[0]
+        c.fit_view()
+        self.app.update()
+        self.app.tool_var.set("opening")
+        self.app._tool_changed()
+        a, b = c.w2s(r.x1 + 1, r.y1), c.w2s(r.x1 + 2.5, r.y1)
+        c.on_down(SimpleNamespace(x=a[0], y=a[1]))
+        c.on_move(SimpleNamespace(x=b[0], y=b[1]))
+        c.on_up(SimpleNamespace(x=b[0], y=b[1]))
+        o = self.p.openings[-1]
+        self.assertIsInstance(self.app.selection, Opening)
+        self.assertAlmostEqual(o.width, 1.5, places=6)
+        # A portal right on it: clicking the selected one again switches to the other.
+        pt = Portal(o.x1, o.y1, o.x2, o.y2, o.z1, o.z2, r.id, LIMBO)
+        self.p.portals.append(pt)
+        self.app.tool_var.set("select")
+        self.app._tool_changed()
+        m = c.w2s((o.x1 + o.x2) / 2, o.y1)
+        for expect in (pt, o):  # opening selected -> click -> portal -> click -> opening
+            click = SimpleNamespace(x=round(m[0]), y=round(m[1]))
+            c.on_down(click)
+            c.on_up(click)
+            self.assertIs(self.app.selection, expect)
+
+    def test_wall_size_fields_and_own_type(self):
+        from mlo_studio.model import Entity
+        p, props = self.p, self.app.props
+        p.walls["shop_wall"] = {"width": 4.0, "height": 3.0, "thickness": 0.2, "door_x": None,
+                                "door_width": 1.0, "door_height": 2.1}
+        a, b = Entity("shop_wall", 0, 0, 0), Entity("shop_wall", 5, 0, 0)
+        p.entities += [a, b]
+        self.app.select(a)
+        self.app.update()
+        self.assertNotIn("wt_door_x", props.vars)  # doors are openings now
+
+        def type_in(attr, text):
+            props.vars[attr][0].set(text)
+            props._apply(attr, props.vars[attr][1])
+            self.app.update()
+
+        type_in("wt_width", "-1")  # refused, nothing changes
+        self.assertEqual(p.walls["shop_wall"]["width"], 4.0)
+        self.app.split_wall_type(a)  # its own type: changing it leaves the other wall alone
+        self.app.update()
+        type_in("wt_height", "4")
+        self.assertEqual((p.walls[a.archetype]["height"], p.walls["shop_wall"]["height"]), (4.0, 3.0))
+        self.assertEqual(b.archetype, "shop_wall")
+
+    def test_portal_and_opening_buttons(self):
+        from mlo_studio.model import Opening, Portal
+        r = self.p.rooms[0]
+        o = Opening(r.x1 + 1, r.y1, r.x1 + 2.2, r.y1, r.z1, r.z1 + 2.4)
+        self.p.openings.append(o)
+        self.app.add_portal_over(o)
+        pt = self.app.selection
+        self.assertIsInstance(pt, Portal)
+        self.assertEqual((pt.x1, pt.x2, pt.z1, pt.z2), (o.x1, o.x2, o.z1, o.z2))
+        o.width = 1.6  # not linked: the portal stays as it was ...
+        self.assertAlmostEqual(pt.width, 1.2)
+        self.app.fit_portal_to_opening(pt)  # ... until it's fitted again
+        self.assertAlmostEqual(pt.width, 1.6)
+        self.assertEqual((pt.x1, pt.x2), (o.x1, o.x2))
+
+    def test_wall_types(self):
+        from mlo_studio import app as A
+        settings = {"width": 4.0, "height": 3.0, "thickness": 0.2, "door_x": 1.5,
+                    "door_width": 1.0, "door_height": 2.1}
+        with mock.patch.object(A.WallDialog, "ask", return_value=("shop_wall", settings)):
+            self.app.edit_wall_type(None)
+        self.assertEqual(self.p.walls, {"shop_wall": settings})
+        self.assertEqual((self.app.tool_var.get(), self.app.last_archetype), ("entity", "shop_wall"))
+        # Place it with a click in the top view.
+        c = self.app.canvas
+        r = self.p.rooms[0]
+        sx, sy = c.w2s(r.x1 + 0.5, r.y1 + 0.5)
+        c.on_down(SimpleNamespace(x=sx, y=sy))
+        c.on_up(SimpleNamespace(x=sx, y=sy))
+        wall = self.p.entities[-1]
+        self.assertEqual(wall.archetype, "shop_wall")
+        # Clicking the middle of the wall (not its start) selects it, from above and the front.
+        self.app.tool_var.set("select")
+        self.app._tool_changed()
+        self.app.select(None)
+        self.assertIs(c.hit(*c.w2s(wall.x + 3.5, wall.y + 0.1)), wall)
+        self.app.front.fit_view()
+        self.assertIs(self.app.front.hit(*self.app.front.v2s(wall.x + 3.5, wall.z + 2.5)), wall)
+        # Renaming the type renames the placed wall; removing it removes it (after asking).
+        with mock.patch.object(A.WallDialog, "ask", return_value=("back_wall", settings)):
+            self.app.edit_wall_type("shop_wall")
+        self.assertEqual((list(self.p.walls), wall.archetype), (["back_wall"], "back_wall"))
+        with mock.patch.object(A.messagebox, "askyesno", return_value=True):
+            self.app.remove_wall_type("back_wall")
+        self.assertEqual(self.p.walls, {})
+        self.assertNotIn(wall, self.p.entities)
+
     def test_top_view_only_layout(self):
         self.app.layout_var.set("1")
         self.app._apply_layout()

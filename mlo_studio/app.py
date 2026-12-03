@@ -1,6 +1,7 @@
 """MLO Studio main window."""
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import threading
@@ -9,12 +10,13 @@ import tkinter as tk
 import webbrowser
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
-from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, UNLISTED, example_project
+from .model import (Project, Room, Portal, Opening, Entity, EntitySet, LIMBO, UNLISTED,
+                    example_project)
 from .canvas import PlanCanvas
 from .elevation import ElevationCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
-from . import cwconvert, cwview, setup_check
+from . import cwconvert, cwview, meshgen, setup_check, walls
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO, NAME_RE
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
 
@@ -22,16 +24,24 @@ APP_NAME = "MLO Studio"
 TIMECYCLE_EXAMPLES = ["int_GasStation", "int_Hospital_Blue", "INT_garage",
                       "int_motelroom", "int_clotheslow_large", "INT_NO_fogALPHA"]
 TOOLS = [("select", "Select / move  (S)"), ("room", "Draw room  (R)"),
-         ("portal", "Draw portal  (P)"), ("entity", "Place entity  (E)")]
-TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "e": "entity"}
+         ("portal", "Draw portal  (P)"), ("opening", "Draw opening  (O)"),
+         ("entity", "Place entity  (E)")]
+TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "o": "opening", "e": "entity"}
 SEV_ICON = {ERROR: "✖ error", WARN: "⚠ warning", INFO: "ℹ info"}
 
 HELP_TEXT = {
     "room": "Rooms are boxes the game uses to decide what to draw. Make each one "
-            "match a real room in your model. Rooms must not overlap.",
+            "match a real room in your model. Rooms must not overlap. Tick 'Build "
+            "walls, floor and ceiling' and MLO Studio makes them; cut doorways and "
+            "windows with the opening tool (O).",
     "portal": "Portals are the openings (doors, windows, archways) between rooms, or "
               "between a room and the outside. The game only draws what you can see "
               "through portals. Draw them exactly on the shared wall.",
+    "opening": "An opening is a hole MLO Studio cuts in the walls a room builds: a "
+               "doorway, or a window (raise its Bottom Z). Size it to fit your door, then "
+               "add a portal over it so the game draws the other side. Deeper than the "
+               "wall, it gets a frame that sticks out both sides (e.g. for a garage "
+               "door's roller).",
     "entity": "Entities are the models placed inside the interior: your shell "
               "(walls/floor) and props. The archetype is the model name (file name "
               "without .ydr). Entities in an entity set can be toggled by scripts.",
@@ -62,6 +72,7 @@ class PropsPanel(ttk.Frame):
                 ("Floor Z", "z1", "float", None), ("Ceiling Z", "z2", "float", None),
                 ("Timecycle", "timecycle", "combo_free", TIMECYCLE_EXAMPLES),
                 ("Floor level", "floor_id", "int", None),
+                ("Build walls, floor and ceiling", "make_walls", "bool", None),
                 ("Flags (advanced)", "flags", "int", None),
             ]
         if isinstance(obj, Portal):
@@ -69,11 +80,20 @@ class PropsPanel(ttk.Frame):
             return "Portal", "portal", [
                 ("From room", "room_from", "choice", rooms),
                 ("To room", "room_to", "choice", rooms),
+                ("Width (m)", "width", "float", None), ("Height (m)", "height", "float", None),
                 ("Start X", "x1", "float", None), ("Start Y", "y1", "float", None),
                 ("End X", "x2", "float", None), ("End Y", "y2", "float", None),
                 ("Bottom Z", "z1", "float", None), ("Top Z", "z2", "float", None),
                 ("Flip facing", "flip", "bool", None),
                 ("Flags (advanced)", "flags", "int", None),
+            ]
+        if isinstance(obj, Opening):
+            return "Opening", "opening", [
+                ("Width (m)", "width", "float", None), ("Height (m)", "height", "float", None),
+                ("Depth (m)", "depth", "float", None),
+                ("Bottom Z", "bottom", "float", None),
+                ("Start X", "x1", "float", None), ("Start Y", "y1", "float", None),
+                ("End X", "x2", "float", None), ("End Y", "y2", "float", None),
             ]
         if isinstance(obj, Entity):
             sets = [("(none - always shown)", "")] + [(s.name, s.name) for s in p.entity_sets]
@@ -82,7 +102,7 @@ class PropsPanel(ttk.Frame):
             if obj.room == UNLISTED:  # imported doors etc. that belong to no room
                 label = "(no room - on a portal)" if p.entity_portal(obj) else "(no room)"
                 rooms.insert(0, (label, UNLISTED))
-            return "Entity", "entity", [
+            fields = [
                 ("Model (archetype)", "archetype", "str", None),
                 ("X", "x", "float", None), ("Y", "y", "float", None),
                 ("Z", "z", "float", None),
@@ -92,6 +112,11 @@ class PropsPanel(ttk.Frame):
                 ("LOD distance", "lod_dist", "float", None),
                 ("Flags (advanced)", "flags", "int", None),
             ]
+            if walls.wall_of(p, obj) is not None:  # a wall MLO Studio makes: its type's size
+                fields += [("Wall width (m)", "wt_width", "float", None),
+                           ("Wall height (m)", "wt_height", "float", None),
+                           ("Wall thickness (m)", "wt_thickness", "float", None)]
+            return "Entity", "entity", fields
         return "Project", "project", [
             ("MLO name", "name", "str", None),
             ("Resource name", "resource_name", "str", None),
@@ -100,6 +125,7 @@ class PropsPanel(ttk.Frame):
             ("Heading (deg)", "heading", "float", None),
             ("LOD distance", "lod_dist", "float", None),
             ("Assets folder", "assets_folder", "folder", None),
+            ("Wall thickness (m)", "wall_thickness", "float", None),
         ]
 
     def show(self, obj):
@@ -127,11 +153,32 @@ class PropsPanel(ttk.Frame):
             ttk.Button(self, text="Auto-detect rooms from position",
                        command=self._redetect).grid(row=row, column=0, columnspan=3,
                                                     sticky="ew", pady=(8, 0))
+            ttk.Button(self, text="Fit to the opening here",
+                       command=lambda: self.app.fit_portal_to_opening(obj)).grid(
+                row=row + 1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+            row += 2
+        if isinstance(obj, Opening):
+            ttk.Button(self, text="Add a portal over this opening",
+                       command=lambda: self.app.add_portal_over(obj)).grid(
+                row=row, column=0, columnspan=3, sticky="ew", pady=(8, 0))
             row += 1
         if isinstance(obj, Entity):
             self.room_info = ttk.Label(self, foreground="#666")
             self.room_info.grid(row=row, column=0, columnspan=3, sticky="w", pady=(6, 0))
             row += 1
+            if walls.wall_of(self.app.project, obj) is not None:
+                same = sum(1 for e in self.app.project.entities
+                           if e.archetype.lower() == obj.archetype.lower())
+                note = ("Doors and windows are openings: draw them on the wall with the "
+                        "opening tool (O). The wall's size belongs to its wall type, "
+                        f"'{obj.archetype}'" + (f", shared by {same} placed walls: changing "
+                                                "them changes all of them." if same > 1 else "."))
+                ttk.Label(self, text=note, wraplength=300, foreground="#666", justify="left").grid(
+                    row=row, column=0, columnspan=3, sticky="w", pady=(6, 0))
+                ttk.Button(self, text="Make this wall its own type",
+                           command=lambda: self.app.split_wall_type(obj)).grid(
+                    row=row + 1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+                row += 2
         if obj is None:
             ttk.Button(self, text="Pick position in the 3D view",
                        command=self.app.pick_position).grid(row=row, column=0, columnspan=3,
@@ -145,6 +192,7 @@ class PropsPanel(ttk.Frame):
                        command=self.app.copy_position).pack(side="left", padx=(4, 0))
             row += 1
             self._entity_sets_editor(row)
+            self._walls_editor(row + 5)
         if obj is not None:
             ttk.Button(self, text="Delete  (Del)", command=self.app.delete_selected).grid(
                 row=row + 1, column=0, columnspan=3, sticky="ew", pady=(14, 0))
@@ -181,10 +229,38 @@ class PropsPanel(ttk.Frame):
     def _target(self):
         return self.app.project if self.obj is None else self.obj
 
+    # A placed wall's "wt_..." fields are its wall type's settings
+    # (Project.walls), shared by every wall of that type.
+    def _get(self, t, attr):
+        if not attr.startswith("wt_"):
+            return getattr(t, attr)
+        return self.app.project.walls[self._wall_type(t)][attr[3:]]
+
+    def _set(self, t, attr, value) -> bool:
+        """Sets a field; False if the value isn't allowed (nothing changed)."""
+        if not attr.startswith("wt_"):
+            setattr(t, attr, value)
+            return True
+        name = self._wall_type(t)
+        new = dict(self.app.project.walls[name], **{attr[3:]: value})
+        try:
+            meshgen.Wall(**new).check()
+        except ValueError as ex:
+            self.app.set_status(f"Not changed: {ex}")
+            return False
+        self.app.project.walls[name] = new
+        return True
+
+    def _wall_type(self, e):
+        return next(n for n in self.app.project.walls if n.lower() == e.archetype.lower())
+
     def refresh_values(self):
         t = self._target()
         for attr, (v, kind, extra) in self.vars.items():
-            val = getattr(t, attr)
+            val = self._get(t, attr)
+            if val is None:  # e.g. a wall's door position, just after the door went
+                v.set("")
+                continue
             if kind == "choice":
                 lab = next((l for l, k in extra if k == val), "")
                 v.set(lab)
@@ -221,14 +297,16 @@ class PropsPanel(ttk.Frame):
         except (ValueError, StopIteration):
             self.refresh_values()
             return
-        if getattr(t, attr) == new:
+        if self._get(t, attr) == new:
             return
-        setattr(t, attr, new)
+        if not self._set(t, attr, new):
+            self.refresh_values()
+            return
         if isinstance(t, Room):
             t.normalize()
         if isinstance(t, Entity) and attr == "archetype":
             self.app.last_archetype = new
-        if isinstance(t, Portal) and attr in ("x1", "y1", "x2", "y2", "z1", "z2"):
+        if isinstance(t, Portal) and attr in ("x1", "y1", "x2", "y2", "z1", "z2", "width", "height"):
             self.app.project.portal_moved(t)
         self.app.changed()
         self.refresh_values()
@@ -268,6 +346,30 @@ class PropsPanel(ttk.Frame):
         nv = tk.StringVar()
         ttk.Entry(add, textvariable=nv).pack(side="left", fill="x", expand=True)
         ttk.Button(add, text="Add set", command=lambda: self._add_set(nv.get())).pack(side="left")
+
+    def _walls_editor(self, row):
+        ttk.Separator(self).grid(row=row, column=0, columnspan=3, sticky="ew", pady=10)
+        ttk.Label(self, text="Walls", font=("Segoe UI", 10, "bold")).grid(
+            row=row + 1, column=0, columnspan=3, sticky="w")
+        ttk.Label(self, wraplength=300, foreground="#666", justify="left",
+                  text="Walls MLO Studio makes for you, with a doorway if you like: their "
+                       "model and collision are built with the interior. Make a wall type, "
+                       "then Place it like a prop and turn it with its Heading.").grid(
+            row=row + 2, column=0, columnspan=3, sticky="w")
+        box = ttk.Frame(self)
+        box.grid(row=row + 3, column=0, columnspan=3, sticky="ew")
+        for name, s in self.app.project.walls.items():
+            f = ttk.Frame(box)
+            f.pack(fill="x", pady=1)
+            ttk.Label(f, text=f"{name}  ({s['width']:g} x {s['height']:g} m)").pack(side="left")
+            ttk.Button(f, text="remove", width=7,
+                       command=lambda n=name: self.app.remove_wall_type(n)).pack(side="right")
+            ttk.Button(f, text="edit", width=5,
+                       command=lambda n=name: self.app.edit_wall_type(n)).pack(side="right")
+            ttk.Button(f, text="place", width=6,
+                       command=lambda n=name: self.app.place_wall(n)).pack(side="right")
+        ttk.Button(self, text="Add wall type...", command=lambda: self.app.edit_wall_type(None)).grid(
+            row=row + 4, column=0, columnspan=3, sticky="ew", pady=4)
 
     def _toggle_set(self, s, var):
         s.default_on = var.get()
@@ -387,6 +489,9 @@ class App(tk.Tk):
         self.live_3d_var = tk.BooleanVar(value=self.settings.get("live_3d", True))
         vm.add_checkbutton(label="Update the 3D view as I edit",
                            variable=self.live_3d_var, command=self._live_3d_changed)
+        self.lock_3d_var = tk.BooleanVar(value=self.settings.get("lock_3d", False))
+        vm.add_checkbutton(label="Lock the 3D view on the interior (show all rooms and portals)",
+                           variable=self.lock_3d_var, command=self._lock_3d_changed)
         vm.add_separator()
         vm.add_command(label="Fit view", accelerator="F", command=self.fit_views)
         m.add_cascade(label="View", menu=vm)
@@ -583,6 +688,8 @@ class App(tk.Tk):
         p = self.project
         groups = [("Rooms", p.rooms, lambda r: f"{r.name}   ({r.width:g} x {r.depth:g} m)"),
                   ("Portals", p.portals, None),
+                  ("Openings", p.openings, lambda o: f"{o.width:.2f} x {o.height:.2f} m, "
+                                                     f"{o.depth:.2f} m deep"),
                   ("Entities", p.entities,
                    lambda e: e.archetype + (f"   [{e.entity_set}]" if e.entity_set else ""))]
         for title, items, fmt in groups:
@@ -652,9 +759,10 @@ class App(tk.Tk):
         return True
 
     def _set_project(self, project, path=None):
+        converted = walls.doors_to_openings(project)  # wall types' own doors, from before openings
         self.project = project
         self.path = path
-        self.dirty = False
+        self.dirty = bool(converted)
         self.selection = None
         self.scan_issues = []
         self.props.obj = "unset"
@@ -668,6 +776,9 @@ class App(tk.Tk):
         self.after(30, self.fit_views)
         if self._cw_state == "on":  # the 3D view is up: show this one there too
             self.after(200, lambda: self.view_in_codewalker(quiet=True))
+        if converted:
+            self.set_status(f"The doors of your wall types are now {converted} opening(s) in the "
+                            "same places: select one to change it. Save to keep this.")
 
     def show_setup_check(self):
         self.wait_window(SetupDialog(self))
@@ -884,6 +995,19 @@ class App(tk.Tk):
         self.settings["live_3d"] = self.live_3d_var.get()
         self._save_settings()
 
+    def _lock_3d_changed(self):
+        self.settings["lock_3d"] = self.lock_3d_var.get()
+        self._save_settings()
+        self._send_lock()
+        if not self.lock_3d_var.get():
+            self._send_selection()  # back to following MLO Studio's selection
+
+    def _send_lock(self):
+        """The lock keeps the whole interior selected in the 3D view, so every
+        room's and portal's outline shows while things are moved."""
+        if self._cw_state == "on":
+            cwview.send(["lock", "1" if self.lock_3d_var.get() else "0"])
+
     LIVE_DELAY = 500  # ms after the last edit before the 3D view updates
 
     def _schedule_live_update(self):
@@ -953,6 +1077,7 @@ class App(tk.Tk):
                 self._cw_state = "on"
                 self.cw_msg.place_forget()
                 cwview.send(["tools", str(self.tools_host.winfo_id())])  # its tools panel: sidebar
+                self._send_lock()
                 # Show the open interior straight away (it appears once the
                 # world has loaded). Quietly: a project that can't be shown
                 # yet just leaves the status-bar note.
@@ -1244,6 +1369,96 @@ class App(tk.Tk):
         self.set_status(f"Interior moved to {p.pos_x:.2f}, {p.pos_y:.2f}, {p.pos_z:.2f}"
                         + (f", heading {p.heading:g}" if len(nums) >= 4 else ""))
 
+    # ------------------------------------------------------------ walls MLO Studio makes
+    def edit_wall_type(self, name):
+        """Adds a wall type (name None) or edits one; renaming renames the
+        walls already placed."""
+        p = self.project
+        if name is None:
+            n = 1
+            while f"{p.name}_wall{n}" in p.walls:
+                n += 1
+            start, settings = f"{p.name}_wall{n}", dataclasses.asdict(meshgen.Wall(door_x=None))
+        else:
+            start, settings = name, p.walls[name]
+        result = WallDialog.ask(self, start, settings, taken={k.lower() for k in p.walls} - {start.lower()})
+        if result is None:
+            return
+        new, settings = result
+        if name is not None and new != name:
+            del p.walls[name]
+            for e in p.entities:
+                if e.archetype.lower() == name.lower():
+                    e.archetype = new
+        p.walls[new] = settings
+        self.props.obj = "unset"
+        self.select(self.selection)
+        self.changed()
+        if name is None:
+            self.place_wall(new)
+
+    # ------------------------------------------------------------ openings and portals
+    # Not linked: these copy one onto the other once; afterwards each moves on its own.
+    def fit_portal_to_opening(self, pt):
+        """Snaps a portal to the opening it sits on (the nearest one along
+        the same stretch of wall)."""
+        o = walls.opening_under(self.project, pt)
+        if o is None:
+            self.set_status("There's no opening under this portal: move it onto one first.")
+            return
+        pt.x1, pt.y1, pt.x2, pt.y2, pt.z1, pt.z2 = o.x1, o.y1, o.x2, o.y2, o.bottom, o.bottom + o.height
+        self.project.portal_moved(pt)
+        self.props.obj = "unset"
+        self.select(pt)
+        self.changed()
+        self.set_status(f"The portal now covers the opening ({o.width:.2f} x {o.height:.2f} m).")
+
+    def add_portal_over(self, o):
+        pt = Portal(o.x1, o.y1, o.x2, o.y2, o.bottom, o.bottom + o.height)
+        self.project.detect_portal_rooms(pt)
+        self.project.portals.append(pt)
+        self.select(pt)
+        self.changed()
+        self.set_status("Added a portal over the opening. Check its rooms under From room / To room.")
+
+    def split_wall_type(self, e):
+        """Gives one placed wall a copy of its wall type, so changing its size
+        or door leaves the other walls alone."""
+        p = self.project
+        name = next(n for n in p.walls if n.lower() == e.archetype.lower())
+        n = 2
+        while f"{name}_{n}" in p.walls:
+            n += 1
+        p.walls[f"{name}_{n}"] = dict(p.walls[name])
+        e.archetype = f"{name}_{n}"
+        self.props.obj = "unset"
+        self.select(e)
+        self.changed()
+        self.set_status(f"This wall now has its own type, '{name}_{n}'.")
+
+    def place_wall(self, name):
+        self.last_archetype = name
+        self.tool_var.set("entity")
+        self._tool_changed()
+        self.set_status(f"Click in the top view to place '{name}'. Its start is where you click; "
+                        "set its Heading to turn it.")
+
+    def remove_wall_type(self, name):
+        p = self.project
+        placed = [e for e in p.entities if e.archetype.lower() == name.lower()]
+        if placed and not messagebox.askyesno(
+                APP_NAME, f"{len(placed)} wall(s) of type '{name}' are placed. "
+                          "Remove them too?", icon="warning"):
+            return
+        for e in placed:
+            p.remove(e)
+        del p.walls[name]
+        if self.selection in placed:
+            self.selection = None
+        self.props.obj = "unset"
+        self.select(self.selection)
+        self.changed()
+
     PICK_TIMEOUT = 120  # seconds to wait for the click
 
     def pick_position(self):
@@ -1471,6 +1686,71 @@ class CoordDialog(tk.Toplevel):
     @classmethod
     def ask(cls, parent, title, text, fields=None):
         d = cls(parent, title, text, fields or [("World X", ""), ("World Y", "")])
+        parent.wait_window(d)
+        return d.result
+
+
+class WallDialog(tk.Toplevel):
+    """A wall type's name and size. Doors and windows are openings, drawn on
+    the placed walls."""
+
+    FIELDS = [("Width (m)", "width"), ("Height (m)", "height"), ("Thickness (m)", "thickness")]
+
+    def __init__(self, parent, name, settings, taken):
+        super().__init__(parent)
+        self.title("Wall type")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result, self.taken = None, taken
+        self.settings = settings
+        f = ttk.Frame(self, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="Name (a-z, 0-9 and _)").grid(row=0, column=0, sticky="w", pady=2)
+        self.name = tk.StringVar(value=name)
+        e = ttk.Entry(f, textvariable=self.name, width=24)
+        e.grid(row=0, column=1, sticky="ew", pady=2)
+        e.focus_set()
+        self.vars = {}
+        for i, (label, key) in enumerate(self.FIELDS, start=1):
+            ttk.Label(f, text=label).grid(row=i, column=0, sticky="w", pady=2)
+            v = tk.StringVar(value=f"{settings[key]:g}")
+            self.vars[key] = (v, ttk.Entry(f, textvariable=v, width=24))
+            self.vars[key][1].grid(row=i, column=1, sticky="ew", pady=2)
+        ttk.Label(f, text="Doors and windows: draw an opening on the wall (O).", foreground="#666").grid(
+            row=len(self.FIELDS) + 1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        b = ttk.Frame(f)
+        b.grid(row=len(self.FIELDS) + 2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        ttk.Button(b, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(b, text="OK", command=self._ok).pack(side="right", padx=4)
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+
+    def _ok(self):
+        name = self.name.get().strip().lower()
+        if not NAME_RE.match(name):
+            messagebox.showerror(APP_NAME, "Use a name made of a-z, 0-9 and _ only.", parent=self)
+            return
+        if name in self.taken:
+            messagebox.showerror(APP_NAME, f"There's already a wall type called '{name}'.", parent=self)
+            return
+        try:
+            nums = {k: float(v.get().replace(",", ".")) for k, (v, _) in self.vars.items()}
+        except ValueError:
+            messagebox.showerror(APP_NAME, "Please enter numbers.", parent=self)
+            return
+        nums = dict(self.settings, **nums, door_x=None)
+        try:
+            meshgen.Wall(**nums).check()
+        except ValueError as ex:
+            messagebox.showerror(APP_NAME, str(ex), parent=self)
+            return
+        self.result = (name, nums)
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent, name, settings, taken):
+        d = cls(parent, name, settings, taken)
         parent.wait_window(d)
         return d.result
 

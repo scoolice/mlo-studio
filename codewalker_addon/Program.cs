@@ -144,8 +144,20 @@ namespace MloStudio.CodeWalker
         static void Run(string[] args)
         {
             CopyCodeWalkerSettings();
+            // CodeWalker's own windows sometimes fail when MLO Studio swaps its
+            // project (e.g. its entity panel reusing a tab strip from a closed
+            // project, on a right-click select). Log it and carry on instead of
+            // .NET's crash dialog. Must come before any window is made.
+            global::CodeWalker.WorldForm wf = null;
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) =>
+            {
+                Log("CodeWalker error, carried on: " + e.Exception);
+                try { wf?.ShowSubtitle("CodeWalker hit an error and carried on (see the add-on log).", 6f); }
+                catch (Exception) { }
+            };
             Application.EnableVisualStyles();
-            var wf = new global::CodeWalker.WorldForm();
+            wf = new global::CodeWalker.WorldForm();
             wf.Text = "CodeWalker + MLO Studio";
             if (Array.IndexOf(args, "--embed") >= 0) Embed.PrepareHidden(wf);
             var bridge = new Bridge(wf);

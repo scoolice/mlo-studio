@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mlo_studio import cwconvert, meshgen, walls  # noqa: E402
-from mlo_studio.model import Project, Room, Entity  # noqa: E402
+from mlo_studio.model import LIMBO, Opening, Project, Portal, Room, Entity  # noqa: E402
 from mlo_studio.packager import build_resource, fxmanifest  # noqa: E402
 from mlo_studio.xmlgen import build_ytyp  # noqa: E402
 
@@ -27,8 +27,24 @@ def project(heading=0.0):
 class WallShape(unittest.TestCase):
     def test_door_leaves_three_boxes(self):
         boxes = meshgen.Wall().solid_boxes()
-        self.assertEqual(boxes, [(0.0, 0.0, 0.0, 1.5, 0.2, 3.0), (2.5, 0.0, 0.0, 4.0, 0.2, 3.0),
-                                 (1.5, 0.0, 2.1, 2.5, 0.2, 3.0)])
+        self.assertEqual(sorted(boxes), [(0.0, 0.0, 0.0, 1.5, 0.2, 3.0), (1.5, 0.0, 2.1, 2.5, 0.2, 3.0),
+                                         (2.5, 0.0, 0.0, 4.0, 0.2, 3.0)])
+
+    def test_slab_with_door_and_window(self):
+        # A 6 m wall: a door at 1-2 m and a window at 3.5-4.5 m, 1-2 m up.
+        s = meshgen.Slab(6.0, 0.0, 3.0, 0.0, 0.2, [(1, 0, 2, 2.1), (3.5, 1, 4.5, 2)])
+        self.assertEqual(s.rects(), [(0.0, 0.0, 1, 3.0), (1, 2.1, 2, 3.0), (2, 0.0, 3.5, 3.0),
+                                     (3.5, 0.0, 4.5, 1), (3.5, 2, 4.5, 3.0), (4.5, 0.0, 6.0, 3.0)])
+        solid = sum((x2 - x1) * (z2 - z1) for x1, z1, x2, z2 in s.rects())
+        self.assertAlmostEqual(solid, 6 * 3 - 1 * 2.1 - 1 * 1)
+        # Window: 4 reveal faces (incl. a sill); door: 3 (no sill on the floor).
+        reveals = [n for n in s.mesh(ends=False, top=False, front=False, back=False).normals[::4]]
+        self.assertEqual(len(reveals), 7)
+
+    def test_holes_are_clipped(self):
+        s = meshgen.Slab(4.0, 0.0, 3.0, 0.0, 0.2, [(-1, 0, 1, 2), (3.5, 0, 9, 9)])
+        self.assertEqual(s.clipped_holes(), [(0.0, 0.0, 1, 2), (3.5, 0.0, 4.0, 3.0)])
+        self.assertEqual(s.rects(), [(0.0, 2, 1, 3.0), (1, 0.0, 3.5, 3.0)])
 
     def test_no_door_and_door_at_the_end(self):
         self.assertEqual(len(meshgen.Wall(door_x=None).solid_boxes()), 1)
@@ -106,8 +122,10 @@ class ProjectFiles(unittest.TestCase):
     def test_files_and_link(self):
         p = project()
         names = [os.path.basename(x) for x in walls.write_xml(p, self.dir, preview=True)]
-        self.assertEqual(names, ["test_wall.ydr.xml", "test_mlo.ybn.xml", "test_mlo_preview.ybn.xml",
-                                 "test_mlo_walls.ytyp.xml"])
+        # The placed wall is built into the shop's model (its inside face) and
+        # the exterior (its outside face, at the room's edge).
+        self.assertEqual(names, ["test_mlo_room1.ydr.xml", "test_mlo_exterior.ydr.xml", "test_mlo.ybn.xml",
+                                 "test_mlo_preview.ybn.xml", "test_mlo_walls.ytyp.xml"])
         self.assertTrue(os.path.isfile(os.path.join(self.dir, walls.TEXTURE + ".dds")))
         mlo = ET.fromstring(build_ytyp(p)).find("archetypes/Item")
         self.assertEqual(mlo.findtext("physicsDictionary"), "test_mlo")
@@ -133,14 +151,215 @@ class ProjectFiles(unittest.TestCase):
         self.assertEqual(Project.load(path).walls, p.walls)
 
 
+def two_rooms():
+    """A 6 x 5 m shop and a 4 x 5 m back room east of it, sharing the wall
+    at x = 6. A door between them and a front door in the shop's south wall."""
+    p = Project(name="test_mlo", resource_name="test_mlo", pos_x=100.0, pos_y=200.0, pos_z=30.0)
+    shop = Room("shop", 0, 0, 6, 5, 0, 3, make_walls=True)
+    back = Room("back", 6, 0, 10, 5, 0, 3, make_walls=True)
+    p.rooms += [shop, back]
+    p.openings.append(Opening(6, 2, 6, 3, 0, 2.1))      # between them
+    p.openings.append(Opening(2, 0, 3.2, 0, 0, 2.2))    # front door
+    p.portals.append(Portal(6, 2, 6, 3, 0, 2.1, shop.id, back.id))
+    return p, shop, back
+
+
+class RoomWalls(unittest.TestCase):
+    def pieces(self, p, axis, line):
+        out = []
+        for piece in walls.room_pieces(p):
+            a = piece.place((0, 0, 0))
+            b = piece.place((piece.slab.length, 0, 0))
+            if axis == "y" and a[0] == b[0] == line or axis == "x" and a[1] == b[1] == line:
+                out.append((a, b, piece))
+        return out
+
+    def test_shared_wall_is_one_wall_with_the_door(self):
+        p, _, _ = two_rooms()
+        shared = self.pieces(p, "y", 6)
+        self.assertEqual(len(shared), 1)
+        a, b, piece = shared[0]
+        self.assertEqual((a[:2], b[:2]), ((6, 0), (6, 5)))
+        self.assertEqual(piece.slab.clipped_holes(), [(2, 0.0, 3, 2.1)])
+
+    def test_front_door_and_filled_corners(self):
+        p, _, _ = two_rooms()
+        south = self.pieces(p, "x", 0)
+        self.assertEqual(len(south), 1)  # one run along both rooms, its ends sticking out
+        a, b, piece = south[0]
+        self.assertEqual((a[0], b[0]), (-0.1, 10.1))
+        self.assertEqual([tuple(round(v, 6) for v in h) for h in piece.slab.clipped_holes()],
+                         [(2.1, 0.0, 3.3, 2.2)])
+        # Outside, the walls reach exactly half the thickness past the rooms.
+        (lo, hi) = walls.shell_meshes(p)[LIMBO].bounds()
+        self.assertEqual((tuple(round(v, 6) for v in lo), tuple(round(v, 6) for v in hi)),
+                         ((-0.1, -0.1, 0.0), (10.1, 5.1, 3.0)))
+
+    def test_faces_go_to_the_room_they_face(self):
+        p, shop, back = two_rooms()
+        meshes = walls.shell_meshes(p)
+        self.assertEqual(set(meshes), {shop.id, back.id, LIMBO})
+        for key, m in meshes.items():
+            for corners, normal, _ in m.quads():
+                c = [sum(v[i] for v in corners) / 4 for i in range(3)]
+                probe = [c[i] + normal[i] * 0.02 for i in range(3)]
+                r = walls._room_at(p, probe)
+                if key == LIMBO:
+                    self.assertTrue(r is None or normal[2] != 0, (corners, normal))
+                else:
+                    self.assertIs(r, p.room_by_id(key), (corners, normal))
+        # The shop sees its floor (facing up) and ceiling (facing down).
+        ups = [n for _, n, _ in meshes[shop.id].quads() if n[2] != 0]
+        self.assertEqual(sorted(ups), [(0.0, 0.0, -1.0), (0.0, 0.0, 1.0)])
+
+    def test_entities_in_the_ytyp(self):
+        p, shop, back = two_rooms()
+        mlo = ET.fromstring(build_ytyp(p)).find("archetypes/Item")
+        names = [i.findtext("archetypeName") for i in mlo.findall("entities/Item")]
+        self.assertEqual(names, ["test_mlo_room1", "test_mlo_room2", "test_mlo_exterior"])
+        rooms = mlo.findall("rooms/Item")
+        self.assertEqual([r.findtext("attachedObjects") for r in rooms], ["2", "0", "1"])
+        self.assertEqual(mlo.findtext("physicsDictionary"), "test_mlo")
+        self.assertEqual(walls.model_names(p), names)
+
+    def test_collision_has_walls_floors_and_ceilings(self):
+        p, _, _ = two_rooms()
+        boxes = walls.collision_boxes(p)
+        floors = [b for b in boxes if max(v[2] for v in b) <= 0 + 1e-9]
+        self.assertEqual(len(floors), 2)
+        self.assertGreater(len(boxes), 2 * 2 + 4)
+
+    def test_stacked_rooms_have_no_roof_between(self):
+        p = Project(name="t")
+        low = Room("low", 0, 0, 4, 4, 0, 3, make_walls=True)
+        up = Room("up", 0, 0, 4, 4, 3, 6, make_walls=True)
+        p.rooms += [low, up]
+        # Outside, flat faces only under the bottom room and over the top one:
+        # nothing at z = 3, where one room's ceiling is the other's floor.
+        heights = {round(c[0][2], 6) for c, n, _ in walls.shell_meshes(p)[LIMBO].quads() if n[2] != 0}
+        self.assertEqual(heights, {0.0, 6.0})
+
+    def test_portals_cut_nothing(self):
+        p, _, _ = two_rooms()
+        p.openings.clear()  # only the portal between the rooms is left
+        self.assertEqual([piece.slab.clipped_holes() for piece in walls.room_pieces(p)
+                          if piece.slab.clipped_holes()], [])
+
+    def test_deep_doorway_gets_a_frame(self):
+        p, _, _ = two_rooms()
+        door = p.openings[1]
+        door.depth = 0.5  # a roll-up door's housing: deeper than the 0.2 m wall
+        _, _, piece = self.pieces(p, "x", 0)[0]
+        slab = piece.slab
+        # Jambs the full height and a head; no sill (it's on the floor).
+        self.assertEqual(len(slab.frame_boxes()), 3)
+        for x1, y1, z1, x2, y2, z2 in slab.frame_boxes():
+            self.assertEqual((round(y1, 6), round(y2, 6)), (-0.25, 0.25))  # sticks out both sides
+        # The wall's hole is the frame's outside: 10 cm more round the sides and top.
+        self.assertEqual([tuple(round(v, 6) for v in h) for h in slab.clipped_holes()],
+                         [(2.0, 0.0, 3.4, 2.3)])
+        # The opening itself stays clear.
+        for x1, y1, z1, x2, y2, z2 in slab.solid_boxes():
+            clear = x2 <= 2.1 + 1e-9 or x1 >= 3.3 - 1e-9 or z1 >= 2.2 - 1e-9
+            self.assertTrue(clear, (x1, z1, x2, z2))
+
+    def test_deep_window_gets_a_sill(self):
+        s = meshgen.Slab(4.0, 0.0, 3.0, -0.1, 0.1, frames=[(1, 1, 2, 2, 0.4)])
+        self.assertEqual(len(s.frame_boxes()), 4)
+        self.assertEqual(s.clipped_holes(), [(0.9, 0.9, 2.1, 2.1)])
+
+    def test_stray_opening_is_reported(self):
+        from mlo_studio.validate import validate_project
+        p, _, _ = two_rooms()
+        stray = Opening(3, 2.5, 4, 2.5)  # in the middle of the shop, on no wall
+        p.openings.append(stray)
+        self.assertEqual(walls.stray_openings(p), [stray])
+        self.assertTrue(any(i.obj is stray for i in validate_project(p)))
+
+    def test_opening_bottom_keeps_its_height(self):
+        o = Opening(0, 0, 1, 0, 0.0, 2.0)
+        o.bottom = 1.0
+        self.assertEqual((o.z1, o.z2), (1.0, 3.0))
+
+    def test_saved_project_keeps_openings(self):
+        p, _, _ = two_rooms()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "o.mlo.json")
+            p.save(path)
+            self.assertEqual(Project.load(path).openings, p.openings)
+
+    def test_no_walls_unless_ticked(self):
+        p, shop, back = two_rooms()
+        shop.make_walls = back.make_walls = False
+        self.assertEqual(walls.shell_meshes(p), {})
+        self.assertEqual(walls.shell_entities(p), [])
+        self.assertFalse(walls.has_walls(p))
+
+
+class OneKindOfDoor(unittest.TestCase):
+    """Doors and windows are openings, in placed walls as in rooms' walls."""
+
+    def plain(self, heading=0.0):
+        p = project()
+        p.walls["test_wall"]["door_x"] = None  # a plain wall: 4 m from x=1, y 0..0.2
+        p.entities[0].heading = heading
+        return p
+
+    def test_opening_cuts_a_placed_wall(self):
+        p = self.plain()
+        p.openings.append(Opening(2.0, 0.1, 3.0, 0.1, 0.0, 2.2))  # on its middle line
+        piece = walls.placed_pieces(p)[0]
+        self.assertEqual(piece.slab.clipped_holes(), [(1.0, 0.0, 2.0, 2.2)])
+        self.assertEqual(walls.stray_openings(p), [])
+
+    def test_turned_placed_wall(self):
+        p = self.plain(heading=90.0)  # the wall now runs north from (1, 0)
+        p.openings.append(Opening(0.9, 1.0, 0.9, 2.0, 0.0, 2.0))
+        self.assertEqual([tuple(round(v, 6) for v in h) for h in walls.placed_pieces(p)[0].slab.clipped_holes()],
+                         [(1.0, 0.0, 2.0, 2.0)])
+
+    def test_old_wall_type_doors_become_openings(self):
+        p = project()  # its wall type has a door from 1.5 to 2.5 m
+        self.assertEqual(walls.doors_to_openings(p), 1)
+        self.assertIsNone(p.walls["test_wall"]["door_x"])
+        o = p.openings[0]
+        self.assertEqual((o.x1, o.y1, o.x2, o.y2, o.z1, o.z2), (2.5, 0.1, 3.5, 0.1, 0.0, 2.1))
+        # The same hole as before.
+        self.assertEqual(walls.placed_pieces(p)[0].slab.clipped_holes(), [(1.5, 0.0, 2.5, 2.1)])
+        self.assertEqual(walls.doors_to_openings(p), 0)  # only once
+
+    def test_placed_walls_are_built_in_not_written_out(self):
+        p = self.plain()
+        mlo = ET.fromstring(build_ytyp(p)).find("archetypes/Item")
+        names = [i.findtext("archetypeName") for i in mlo.findall("entities/Item")]
+        self.assertNotIn("test_wall", names)
+        self.assertEqual(names, ["test_mlo_room1", "test_mlo_exterior"])
+
+    def test_portal_finds_its_opening(self):
+        p = self.plain()
+        o = Opening(2.0, 0.1, 3.0, 0.1, 0.0, 2.2)
+        p.openings += [o, Opening(4.0, 0.1, 4.5, 0.1, 1.0, 2.0)]
+        self.assertIs(walls.opening_under(p, Portal(1.9, 0.0, 3.2, 0.0)), o)
+        self.assertIsNone(walls.opening_under(p, Portal(2.0, 3.0, 3.0, 3.0)))  # elsewhere
+
+
 @unittest.skipUnless(cwconvert.supported() and cwconvert.find_codewalker(), "needs CodeWalker")
 class CodeWalkerConverts(unittest.TestCase):
     def test_all_files_convert(self):
         with tempfile.TemporaryDirectory() as d:
             files = walls.write_xml(project(), os.path.join(d, "xml"), preview=True)
             names = cwconvert.convert(files, d, cwconvert.find_codewalker())
-            self.assertEqual(sorted(names), ["test_mlo.ybn", "test_mlo_preview.ybn", "test_mlo_walls.ytyp",
-                                             "test_wall.ydr"])
+            self.assertEqual(sorted(names), ["test_mlo.ybn", "test_mlo_exterior.ydr", "test_mlo_preview.ybn",
+                                             "test_mlo_room1.ydr", "test_mlo_walls.ytyp"])
+
+    def test_room_walls_convert(self):
+        p, _, _ = two_rooms()
+        p.openings[1].depth = 0.5  # with a frame
+        with tempfile.TemporaryDirectory() as d:
+            files = walls.write_xml(p, os.path.join(d, "xml"), preview=True)
+            names = cwconvert.convert(files, d, cwconvert.find_codewalker())
+            self.assertEqual(sorted(names), ["test_mlo.ybn", "test_mlo_exterior.ydr", "test_mlo_preview.ybn",
+                                             "test_mlo_room1.ydr", "test_mlo_room2.ydr", "test_mlo_walls.ytyp"])
 
 
 if __name__ == "__main__":

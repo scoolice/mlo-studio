@@ -102,10 +102,11 @@ def asset_files(p: Project) -> list[str]:
     if not folder or not os.path.isdir(folder):
         return []
     ours = {f"{ytyp_name(p)}.ytyp".lower(), f"{ymap_name(p)}.ymap".lower()}
-    if p.walls:
-        ours |= {f"{n}.ydr".lower() for n in p.walls}
+    names = walls.model_names(p)
+    if names:
+        ours |= {f"{n}.ydr".lower() for n in names}
         ours |= {f"{walls.ytyp_name(p)}.ytyp".lower(), f"{p.name}_preview.ybn".lower()}
-        if walls.wall_entities(p):
+        if walls.has_walls(p):
             ours.add(f"{walls.collision_name(p)}.ybn".lower())
     found = []
     for root, _dirs, names in os.walk(folder):

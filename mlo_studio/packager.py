@@ -14,7 +14,7 @@ STREAM_EXTS = {".ydr", ".ybn", ".ytd", ".ydd", ".yft", ".ycd", ".ytyp", ".ymap"}
 
 def fxmanifest(p: Project) -> str:
     extra = ""
-    if p.walls:  # the archetypes of the walls MLO Studio made
+    if walls.model_names(p):  # the archetypes of the walls MLO Studio made
         extra = f"data_file 'DLC_ITYP_REQUEST' 'stream/{walls.ytyp_name(p)}.ytyp'\n"
     return f"""fx_version 'cerulean'
 game 'gta5'
