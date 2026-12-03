@@ -91,7 +91,12 @@ Files that don't travel through git (copy them by hand, or regenerate):
 - `imports/` (gitignored): the owner's imported Rockstar interiors, e.g.
   `imports/vinewood 247.mlo.json`, `v_int_66.ytyp.xml` and
   `hw1_02_interior_v_shop_247_milo_.ymap.xml`. Project files contain Rockstar
-  XML, so they must never be committed. Regenerate with `tools/exportxml.ps1`.
+  XML, so they must never be committed to this repo. Regenerate with
+  `tools/exportxml.ps1`.
+- **The owner's saves** live in a separate **private** repo,
+  `..\mlo-studio-saves` (created Dec 3), synced between both PCs. Because it
+  stays private, imported Rockstar/other creators' projects and their source
+  XML may go there too (the owner's decision). Keep saves out of this repo.
 - The vanilla test set for `MLO_STUDIO_VANILLA_DIR`: regenerate with
   `tools/dumpvanilla.ps1 -Out <dir>`, then set `MLO_STUDIO_VANILLA_DIR=<dir>\ytyp`.
 - `build/` (gitignored): built resources.
