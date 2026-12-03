@@ -200,10 +200,15 @@ def _room_el(r: Room) -> ET.Element:
     if _changed(r, v, ("name",)):
         _set_text(el, "name", r.name)
     lo, hi = r.bounds()
-    if not r.raw or lo != tuple(r.orig[k] for k in ("x1", "y1", "z1")):
-        _set_vec(el, "bbMin", *lo)
-    if not r.raw or hi != tuple(r.orig[k] for k in ("x2", "y2", "z2")):
-        _set_vec(el, "bbMax", *hi)
+    if not r.raw or _changed(r, v, ("x1", "y1", "z1", "x2", "y2", "z2")):
+        # Compare each corner with what the file holds. For a room shown where
+        # its walls are, that differs from what was shown, so both corners of
+        # the wrong stored box get rewritten once the room is edited.
+        ref = r.file_box or [r.orig.get(k) for k in ("x1", "y1", "z1", "x2", "y2", "z2")]
+        if not r.raw or lo != tuple(ref[:3]):
+            _set_vec(el, "bbMin", *lo)
+        if not r.raw or hi != tuple(ref[3:]):
+            _set_vec(el, "bbMax", *hi)
     if _changed(r, v, ("timecycle",)):
         _set_text(el, "timecycleName", r.timecycle)
     if _changed(r, v, ("flags",)):

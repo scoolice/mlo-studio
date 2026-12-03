@@ -159,6 +159,51 @@ def read_mlo_names(path: str) -> list[str]:
     return [_text(d, "name") for d in _mlo_defs(path)]
 
 
+WALL_TOLERANCE = 0.5  # metres a stored room box may be off before it's redrawn
+
+
+def _archetype_boxes(root: ET.Element) -> dict:
+    """name -> ((x1, y1), (x2, y2)) for plain archetypes in the file with a real size."""
+    boxes = {}
+    for it in _items(root, "archetypes"):
+        if it.get("type") != "CBaseArchetypeDef":
+            continue
+        (x1, y1, _), (x2, y2, _) = _vec(it, "bbMin"), _vec(it, "bbMax")
+        if all(math.isfinite(v) for v in (x1, y1, x2, y2)) and x2 - x1 > 0.5 and y2 - y1 > 0.5:
+            boxes[_text(it, "name")] = ((x1, y1), (x2, y2))
+    return boxes
+
+
+def _rooms_from_walls(p: Project, root: ET.Element) -> list[str]:
+    """Rockstar's stored room boxes are sometimes metres off (the game doesn't use
+    them to find the room). When the models placed in a room that are defined
+    in this file (its walls and floor) cover a clearly different area, show the
+    room there instead. Returns the names of the rooms that were moved."""
+    boxes = _archetype_boxes(root)
+    moved = []
+    for r in p.rooms:
+        pts = []
+        for e in p.entities:
+            if e.room != r.id or e.entity_set or e.archetype not in boxes:
+                continue
+            (bx1, by1), (bx2, by2) = boxes[e.archetype]
+            a = math.radians(e.heading)
+            c, s = math.cos(a), math.sin(a)
+            for bx, by in ((bx1, by1), (bx1, by2), (bx2, by1), (bx2, by2)):
+                pts.append((e.x + bx * c - by * s, e.y + bx * s + by * c))
+        if not pts:
+            continue
+        wall = (min(x for x, _ in pts), min(y for _, y in pts),
+                max(x for x, _ in pts), max(y for _, y in pts))
+        if max(abs(a - b) for a, b in zip(wall, (r.x1, r.y1, r.x2, r.y2))) <= WALL_TOLERANCE:
+            continue
+        r.file_box = [r.x1, r.y1, r.z1, r.x2, r.y2, r.z2]
+        r.x1, r.y1, r.x2, r.y2 = (round(v, 3) for v in wall)
+        r.orig = room_values(r)
+        moved.append(r.name)
+    return moved
+
+
 def import_ytyp(path: str, name: str | None = None):
     root = ET.parse(path).getroot()
     source = xml_canon(root)
@@ -274,6 +319,14 @@ def import_ytyp(path: str, name: str | None = None):
 
     for e in p.entities:  # snapshot again now rooms and sets are assigned
         e.orig = entity_values(e)
+
+    moved = _rooms_from_walls(p, root)
+    if moved:
+        warnings.append(
+            f"The stored box for {', '.join(moved)} didn't match "
+            f"{'its' if len(moved) == 1 else 'their'} walls, so "
+            f"{'it is' if len(moved) == 1 else 'they are'} shown where the walls are. "
+            "The stored box is only rewritten if you edit the room.")
 
     # The MLO header (lists emptied) and the rest of the file, for lossless export.
     mlo = copy.deepcopy(d)

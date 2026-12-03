@@ -5,3 +5,6 @@ build/
 *.zip
 .vscode/
 .idea/
+
+# Your own imports of other people's / Rockstar interiors (not ours to commit)
+imports/

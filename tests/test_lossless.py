@@ -470,6 +470,50 @@ class Lossless(FixtureCase):
         self.assertEqual(out.findtext("dependencies/Item"), "some_dependency")
 
 
+class RoomsFromWalls(unittest.TestCase):
+    """Rockstar's stored room boxes are often metres off. A room whose walls
+    (models defined in the same file) cover a different area is shown there."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        xml = FIXTURE.replace(
+            "<name>shop_prop_a</name>",
+            '<bbMin x="-1" y="-1" z="0" />\n   <bbMax x="1" y="1" z="3" />\n'
+            "   <name>shop_prop_a</name>").replace(
+            "<archetypeName>counter</archetypeName>",
+            "<archetypeName>shop_prop_a</archetypeName>")
+        self.path = os.path.join(self.tmp.name, "v_int_walls.ytyp.xml")
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write(xml)
+        self.orig = ET.fromstring(xml)
+        self.p, self.warnings = import_ytyp(self.path)
+        self.back = self.p.rooms[1]
+
+    def test_room_shown_at_its_walls(self):
+        b = self.back
+        self.assertEqual((b.x1, b.y1, b.x2, b.y2), (5.123, 0.5, 7.123, 2.5))
+        self.assertEqual(b.file_box, [4.0, -3.0, 0.0, 8.0, 3.0, 3.0])
+        self.assertIsNone(self.p.rooms[0].file_box)  # no walls in the file: unchanged
+        self.assertTrue(any("V_Shop_Back" in w and "walls" in w for w in self.warnings))
+        self.assertFalse(any("couldn't reproduce" in w for w in self.warnings))
+
+    def test_unedited_export_is_identical(self):
+        self.assertEqual(canon(ET.fromstring(build_ytyp(self.p))), canon(self.orig))
+        path = os.path.join(self.tmp.name, "x.mlo.json")
+        self.p.save(path)
+        self.assertEqual(canon(ET.fromstring(build_ytyp(Project.load(path)))), canon(self.orig))
+
+    def test_editing_room_writes_the_shown_box(self):
+        self.back.x2 = 7.5
+        rooms = mlo(ET.fromstring(build_ytyp(self.p))).findall("rooms/Item")
+        self.assertEqual(rooms[2].find("bbMin").attrib,
+                         {"x": "5.123000", "y": "0.500000", "z": "0.000000"})
+        self.assertEqual(rooms[2].find("bbMax").get("x"), "7.500000")
+        orig = mlo(self.orig).findall("rooms/Item")
+        self.assertEqual(canon(rooms[1]), canon(orig[1]))
+
+
 class ImportedValidation(FixtureCase):
     def errors(self):
         return [i.message for i in validate_project(self.p) if i.severity == ERROR]

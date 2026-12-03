@@ -195,13 +195,52 @@ client restart is sometimes needed for interior changes to show.
 
 ## Editing an interior that already exists
 
-You can also open someone else's interior, or one of Rockstar's, and change it:
+You can also open someone else's interior, or one of Rockstar's, and change it.
+You can't do this with escrow-protected (encrypted) interiors, which CodeWalker
+can't open.
 
-1. In CodeWalker, export the interior's .ytyp to XML (RPF Explorer,
-   right-click the file, Export XML).
-2. In MLO Studio use File > Import MLO from CodeWalker and pick that file.
+What you edit is the interior's .ytyp file. It holds the rooms, portals and
+props. The walls themselves are in .ydr model files, and MLO Studio doesn't
+change those.
+
+### A. Get the .ytyp as XML
+
+For an interior from another creator (a resource on your server):
+
+1. Make a backup copy of their whole resource folder first.
+2. Open CodeWalker > Tools > RPF Explorer.
+3. Use File > Open Folder... and pick their resource's stream folder.
+4. Find the .ytyp file. Right-click it and choose Export XML...
+   Save it somewhere easy to find, for example your Desktop.
+
+For one of Rockstar's interiors:
+
+1. Open CodeWalker > Tools > RPF Explorer. It shows the game's files.
+2. Type part of the file name into the search box to find the .ytyp. Most of
+   Rockstar's interior files start with v_int_.
+3. Right-click the .ytyp, choose Export XML... and save it.
+
+### B. Edit it in MLO Studio
+
+1. Use File > Import MLO from CodeWalker and pick the .ytyp.xml you saved.
    If the file holds several interiors, choose one.
-3. Make your changes and build as usual.
+2. Read the list of warnings it shows. They tell you about things MLO Studio
+   keeps but can't edit, such as tilted props or floor portals.
+3. Make your changes. Names that look like hash_1A2B3C4D are normal. They are
+   Rockstar names that CodeWalker couldn't turn back into words.
+4. Build as usual (Step 6). If CodeWalker is set up (Step 7), the .ytyp in
+   stream/ is already converted.
+
+### C. Put it on your server
+
+For another creator's interior, copy your new .ytyp from stream/ into their
+resource's stream folder. It replaces the old file, which has the same name.
+Restart their resource. If something goes wrong, put your backup back.
+
+For a Rockstar interior, add your built resource to server.cfg like in
+Step 8. It streams a file with the same name as Rockstar's, which should
+replace it. This hasn't been tested in game yet, so check the interior
+carefully.
 
 Anything you don't touch is kept exactly as it was. MLO Studio only rewrites
 what you change. A few things show as warnings rather than errors, because

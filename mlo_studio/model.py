@@ -42,6 +42,9 @@ class Room:
     id: str = field(default_factory=new_id)
     raw: str = ""
     orig: dict = field(default_factory=dict)
+    # The box stored in the imported file, [x1, y1, z1, x2, y2, z2], when it
+    # disagreed with the room's walls and the room is shown where its walls are.
+    file_box: list | None = None
 
     def normalize(self) -> None:
         if self.x1 > self.x2:
