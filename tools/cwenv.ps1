@@ -7,7 +7,7 @@
 #   3. MLO Studio's setting (%APPDATA%\MLO Studio\settings.json, codewalker_folder)
 #   4. a CodeWalker* folder next to the repo folder
 # GTA V folder: -Gta parameter, GTA5_DIR, then the folder CodeWalker itself
-# was set up with (its user.config).
+# was set up with (its user.config, or CodeWalker.exe.config's default).
 
 function Test-CodeWalkerDir([string]$d) {
   return $d -and (Test-Path (Join-Path $d 'CodeWalker.Core.dll'))
@@ -28,15 +28,24 @@ function Resolve-CodeWalker([string]$Given) {
   throw "CodeWalker not found. Set CODEWALKER_DIR, pass -CodeWalker, or set it in MLO Studio (Tools > Set CodeWalker folder)."
 }
 
-function Resolve-Gta([string]$Given) {
+function Get-GtaSetting([string]$Config) {
+  if (-not (Test-Path $Config)) { return '' }
+  $node = ([xml](Get-Content $Config -Raw)).SelectSingleNode("//setting[@name='GTAFolder']/value")
+  if ($node) { return $node.InnerText } else { return '' }
+}
+
+function Resolve-Gta([string]$Given, [string]$CodeWalker) {
   if ($Given -and (Test-Path $Given)) { return $Given }
   if ($env:GTA5_DIR -and (Test-Path $env:GTA5_DIR)) { return $env:GTA5_DIR }
   $root = Join-Path $env:LOCALAPPDATA 'dexyfex_software'
   $cfg = Get-ChildItem $root -Recurse -Filter user.config -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -like '*CodeWalker.exe_*' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($cfg) {
-    $node = ([xml](Get-Content $cfg.FullName -Raw)).SelectSingleNode("//setting[@name='GTAFolder']/value")
-    if ($node -and $node.InnerText -and (Test-Path $node.InnerText)) { return $node.InnerText }
+    $gta = Get-GtaSetting $cfg.FullName
+    # .NET leaves a setting out of user.config while it has its default value, so a
+    # game in CodeWalker's default folder (Steam's) is only in CodeWalker.exe.config.
+    if (-not $gta -and $CodeWalker) { $gta = Get-GtaSetting (Join-Path $CodeWalker 'CodeWalker.exe.config') }
+    if ($gta -and (Test-Path $gta)) { return $gta }
   }
   throw "GTA V folder not found. Set GTA5_DIR, pass -Gta, or open CodeWalker once and pick the game folder."
 }
@@ -44,7 +53,7 @@ function Resolve-Gta([string]$Given) {
 # Loads CodeWalker.Core and indexes the game archives. Returns the RpfManager.
 function Open-GameFiles([string]$CodeWalker, [string]$Gta) {
   $cw = Resolve-CodeWalker $CodeWalker
-  $gta = Resolve-Gta $Gta
+  $gta = Resolve-Gta $Gta $cw
   [void][Reflection.Assembly]::UnsafeLoadFrom((Join-Path $cw 'CodeWalker.Core.dll'))
   [CodeWalker.GameFiles.GTA5Keys]::LoadFromPath($gta, $false, $null)
   $rpfman = New-Object CodeWalker.GameFiles.RpfManager

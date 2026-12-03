@@ -97,6 +97,31 @@ class Gta(Base):
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.dir, "GTA5_DIR": gta}):
             self.assertEqual(S.find_gta(), (os.path.normpath(gta), False))
 
+    def test_codewalker_default_folder(self):
+        # Picked the default (Steam) folder: .NET writes no GTAFolder to
+        # user.config, and the default lives in CodeWalker.exe.config.
+        gta = self.make_gta()
+        d = os.path.join(self.dir, "dexyfex_software", "CodeWalker.exe_Url_abc", "1.0.0.0")
+        os.makedirs(d)
+        with open(os.path.join(d, "user.config"), "w", encoding="utf-8") as fh:
+            fh.write(USER_CONFIG.replace('name="GTAFolder"', 'name="Key"').format("k"))
+        cw = os.path.join(self.dir, "cw")
+        os.makedirs(cw)
+        with open(os.path.join(cw, "CodeWalker.exe.config"), "w", encoding="utf-8") as fh:
+            fh.write(USER_CONFIG.format(gta))
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.dir, "GTA5_DIR": ""}):
+            self.assertEqual(S.find_gta(cw), (os.path.normpath(gta), True))
+            self.assertEqual(S.find_gta(), (None, False))  # no CodeWalker folder to ask
+
+    def test_codewalker_never_opened(self):
+        gta = self.make_gta()
+        cw = os.path.join(self.dir, "cw")
+        os.makedirs(cw)
+        with open(os.path.join(cw, "CodeWalker.exe.config"), "w", encoding="utf-8") as fh:
+            fh.write(USER_CONFIG.format(gta))
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.dir, "GTA5_DIR": ""}):
+            self.assertEqual(S.find_gta(cw), (None, False))
+
     def test_missing(self):
         self.write_config(os.path.join(self.dir, "nowhere"))
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.dir, "GTA5_DIR": ""}):

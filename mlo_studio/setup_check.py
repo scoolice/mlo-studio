@@ -89,25 +89,34 @@ def _is_gta_folder(folder: str) -> bool:
     return bool(folder) and os.path.isfile(os.path.join(folder, "GTA5.exe"))
 
 
-def codewalker_gta_folder(local_appdata: str | None = None) -> str:
-    """The GTA V folder CodeWalker was set up with (its newest user.config)."""
+def _gta_setting(config: str) -> str:
+    try:
+        node = ET.parse(config).find(".//setting[@name='GTAFolder']/value")
+    except (ET.ParseError, OSError):
+        return ""
+    return node.text.strip() if node is not None and node.text else ""
+
+
+def codewalker_gta_folder(local_appdata: str | None = None,
+                          codewalker: str | None = None) -> str:
+    """The GTA V folder CodeWalker was set up with (its newest user.config).
+    .NET leaves a setting out of user.config while it has its default value,
+    so a game in CodeWalker's default folder (Steam's) is only in
+    CodeWalker.exe.config."""
     base = local_appdata or os.environ.get("LOCALAPPDATA", "")
     configs = glob.glob(os.path.join(base, "dexyfex_software", "CodeWalker.exe_*", "*",
                                      "user.config"))
-    for cfg in sorted(configs, key=os.path.getmtime, reverse=True):
-        try:
-            node = ET.parse(cfg).find(".//setting[@name='GTAFolder']/value")
-        except (ET.ParseError, OSError):
-            continue
-        if node is not None and node.text:
-            return node.text.strip()
-    return ""
+    if not configs:
+        return ""  # CodeWalker hasn't been opened yet
+    newest = max(configs, key=os.path.getmtime)
+    return _gta_setting(newest) or (
+        _gta_setting(os.path.join(codewalker, "CodeWalker.exe.config")) if codewalker else "")
 
 
-def find_gta() -> tuple[str | None, bool]:
+def find_gta(codewalker: str | None = None) -> tuple[str | None, bool]:
     """(GTA V folder, whether CodeWalker knows it). Same order as tools/cwenv.ps1."""
     env = os.environ.get("GTA5_DIR", "")
-    cw = codewalker_gta_folder()
+    cw = codewalker_gta_folder(codewalker=codewalker)
     known = _is_gta_folder(cw)
     if _is_gta_folder(env):
         return os.path.normpath(env), known
@@ -138,7 +147,7 @@ def run_checks(settings: dict) -> list[Check]:
     cw = find_codewalker(settings)
     out.append(Check("CodeWalker", bool(cw), cw or
                      "Not found. It converts your files for the game and shows the 3D view."))
-    gta, known = find_gta()
+    gta, known = find_gta(cw)
     if gta and not known:
         detail = f"{gta} (open CodeWalker once and pick this folder)"
     else:

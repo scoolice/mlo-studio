@@ -95,10 +95,18 @@ Files that don't travel through git (copy them by hand, or regenerate):
   `tools/dumpvanilla.ps1 -Out <dir>`, then set `MLO_STUDIO_VANILLA_DIR=<dir>\ytyp`.
 - `build/` (gitignored): built resources.
 
-Laptop status (Dec 3): Python 3.15 and .NET SDK 8 installed. GTA V **Legacy**
-(not Enhanced: FiveM and CodeWalker dev48 need Legacy) is downloading through
-Steam to `C:\Program Files (x86)\Steam\steamapps\common\Grand Theft Auto V`.
-CodeWalker still needs installing from the Discord zip (setup check).
+Laptop status (Dec 3): fully set up. Python 3.15, .NET SDK 8, GTA V **Legacy**
+(not Enhanced: FiveM and CodeWalker dev48 need Legacy) in Steam's default
+folder, CodeWalker dev48 in `..\CodeWalker30_dev48` (installed from the Discord
+zip with the setup check). The four-view layout works there: CodeWalker in
+the 3D pane at about 120 fps, tools panel docked. The display is 1920x1080 at
+100% scaling, so the DPI worry below doesn't apply to this laptop.
+
+Gotcha: when GTA V is in CodeWalker's default folder (Steam's), .NET writes no
+`GTAFolder` to `user.config`, because settings at their default aren't saved.
+`setup_check.codewalker_gta_folder` and `cwenv.ps1`'s `Resolve-Gta` then read
+the default from `CodeWalker.exe.config`. The add-on is unaffected, because
+CodeWalker's compiled-in default stays in place.
 
 **Setup check** (`setup_check.py`, `app.SetupDialog`): it opens at launch when
 something required (Python, CodeWalker) is missing, and any time from
@@ -116,7 +124,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 125 tests
+python -m unittest discover -s tests -v        # 127 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -211,7 +219,14 @@ Built and working:
     `say` note over the 3D view). Opening a project while it's up sends it
     too. `on_close` sends `quit` and waits up to 5 s.
   - `tools <hwnd>` moves CodeWalker's `ToolsPanel` (the `<<` panel) into the
-    sidebar frame `tools_host` under the notebook.
+    sidebar frame `tools_host` under the notebook. It sits in a `Panel`
+    (`Bridge.toolsScroll`) with its own `VScrollBar`, and that panel is what
+    gets embedded. `FitToolsPanel` keeps the tools panel at the sidebar's
+    width but never below its designer size (218x665, dev48), and places it
+    by the scrollbar's value. The `WheelScroll` message filter makes the wheel
+    scroll the box instead of the slider under the pointer. Not WinForms'
+    `AutoScroll`: it scrolls the focused control "into view", which made the
+    Options tab jump back to the top.
   - Hard-won facts (each was a bug):
     - CodeWalker crashes (`Renderer.BuffersResized`) if its window is
       resized before the renderer has its shaders, so `embed`/`tools` wait for

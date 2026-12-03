@@ -74,6 +74,8 @@ namespace MloStudio.CodeWalker
         readonly System.Collections.Generic.List<string> waiting = new System.Collections.Generic.List<string>();  // UI thread only
         volatile Embed embed;  // set while shown inside MLO Studio (read by FullSpeed's thread)
         Embed toolsEmbed;      // CodeWalker's tools panel, in MLO Studio's sidebar
+        Panel toolsScroll, toolsPanel;  // the box it sits in there, and the panel
+        VScrollBar toolsBar;            // the box's own scrollbar (see DockTools)
         CW.Project.ProjectFile ourProject;  // the project this add-on created
         SharpDX.Vector3? framePos, frameSize;
         string lastViewed;  // file names of the last view, to tell updates from a new interior
@@ -124,6 +126,7 @@ namespace MloStudio.CodeWalker
         {
             embed?.Fit();
             toolsEmbed?.Fit();
+            FitToolsPanel();
             while (queue.TryDequeue(out var c)) waiting.Add(c);
             var cache = wf.GameFileCache;
             bool loaded = cache != null && cache.IsInited;  // false while the world loads
@@ -295,8 +298,79 @@ namespace MloStudio.CodeWalker
             panel.Visible = true;
             CreateAll(panel);
             Program.Log("tools panel: " + Describe(panel, 0));
-            toolsEmbed = Embed.Into(panel, host);
+            // The sidebar is usually shorter than the panel was designed for,
+            // which cut off the bottom of each tab. It goes in a box with a
+            // scrollbar instead, and FitToolsPanel keeps it at least its
+            // designed height. Not WinForms' AutoScroll: that scrolls whatever
+            // gets focus "into view" (clicking a tab jumped back to the top),
+            // so here only the scrollbar and the wheel move it.
+            toolsScroll = new Panel { Location = System.Drawing.Point.Empty };
+            toolsBar = new VScrollBar { Dock = DockStyle.Right, SmallChange = 20 };
+            toolsBar.ValueChanged += (s, e) => FitToolsPanel();
+            wf.Controls.Add(toolsScroll);  // made like the panel was: a child of CodeWalker's window
+            toolsScroll.BringToFront();
+            toolsScroll.Controls.Add(toolsBar);
+            toolsScroll.Controls.Add(panel);
+            toolsPanel = panel;
+            CreateAll(toolsScroll);
+            Application.AddMessageFilter(new WheelScroll(this));
+            toolsEmbed = Embed.Into(toolsScroll, host);
+            FitToolsPanel();
             Program.Log("tools panel shown in MLO Studio's sidebar, window " + host);
+        }
+
+        // ToolsPanel's size in CodeWalker's WorldForm designer (dev48): every
+        // tab's controls fit at this size, so it never gets smaller.
+        const int ToolsDesignWidth = 218, ToolsDesignHeight = 665;
+
+        // The panel takes the sidebar's width (less the scrollbar) and its
+        // height, but no less than its designed size; the scrollbar moves it.
+        void FitToolsPanel()
+        {
+            if (toolsScroll == null || toolsScroll.IsDisposed || toolsPanel.IsDisposed) return;
+            var c = toolsScroll.ClientSize;
+            bool scroll = c.Height < ToolsDesignHeight;
+            if (toolsBar.Visible != scroll) toolsBar.Visible = scroll;
+            int w = Math.Max(c.Width - (scroll ? toolsBar.Width : 0), ToolsDesignWidth);
+            int h = Math.Max(c.Height, ToolsDesignHeight);
+            if (scroll)
+            {
+                toolsBar.Maximum = h - 1;
+                toolsBar.LargeChange = Math.Max(c.Height, 1);
+                int max = Math.Max(h - c.Height, 0);
+                if (toolsBar.Value > max) toolsBar.Value = max;  // runs FitToolsPanel again
+            }
+            var bounds = new System.Drawing.Rectangle(0, scroll ? -toolsBar.Value : 0, w, h);
+            if (toolsPanel.Bounds != bounds) toolsPanel.Bounds = bounds;
+        }
+
+        // Turns the mouse wheel anywhere over the docked panel into scrolling
+        // it, rather than changing the slider or list under the pointer.
+        // A list that has the keyboard focus keeps the wheel, so it can still
+        // be scrolled through on purpose.
+        sealed class WheelScroll : IMessageFilter
+        {
+            const int WM_MOUSEWHEEL = 0x020A;
+            readonly Bridge b;
+            public WheelScroll(Bridge b) { this.b = b; }
+
+            public bool PreFilterMessage(ref Message m)
+            {
+                if (m.Msg != WM_MOUSEWHEEL || b.toolsBar == null || !b.toolsBar.Visible) return false;
+                var target = Control.FromChildHandle(m.HWnd);
+                if (target == null || target.Focused && target is ComboBox) return false;
+                for (var c = target; c != null; c = c.Parent)
+                {
+                    if (c != b.toolsScroll) continue;
+                    int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                    var bar = b.toolsBar;
+                    int max = Math.Max(bar.Maximum - bar.LargeChange + 1, 0);
+                    // 120 per notch (touchpads send less): 3 small steps a notch.
+                    bar.Value = Math.Max(0, Math.Min(max, bar.Value - delta * 3 * bar.SmallChange / 120));
+                    return true;
+                }
+                return false;
+            }
         }
 
         // WinForms makes the windows of controls inside a hidden panel only
