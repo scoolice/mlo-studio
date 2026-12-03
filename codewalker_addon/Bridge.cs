@@ -23,6 +23,10 @@
 //       Show CodeWalker inside that window (MLO Studio's 3D pane).
 //   tools <tab> hwnd
 //       Show CodeWalker's tools panel inside that window (MLO Studio's sidebar).
+//   pick <tab> file
+//       Wait for a click in the 3D view, then write the world point under it
+//       (the ground or a building) to `file` as "x y z". Without a file,
+//       stop waiting.
 //   quit
 //       Close CodeWalker without asking to save what MLO Studio loaded.
 //
@@ -80,12 +84,18 @@ namespace MloStudio.CodeWalker
         SharpDX.Vector3? framePos, frameSize;
         string lastViewed;  // file names of the last view, to tell updates from a new interior
         int frameChecks;
+        string pickReply;   // where to write the next clicked point (pick command)
+        System.Drawing.Point pickDown;
+        SharpDX.Ray? pickRay;  // the clicked ray, while its collision is still loading
+        DateTime pickClicked;
 
         public Bridge(CW.WorldForm wf)
         {
             this.wf = wf;
             timer.Tick += (s, e) => Pump();
             wf.Shown += (s, e) => timer.Start();
+            wf.MouseDown += (s, e) => pickDown = e.Location;
+            wf.MouseUp += (s, e) => Picked(e);
             FullSpeed.Start(wf, () => embed != null);
             new Thread(ListenLoop) { IsBackground = true, Name = "MLO Studio pipe" }.Start();
         }
@@ -127,6 +137,7 @@ namespace MloStudio.CodeWalker
             embed?.Fit();
             toolsEmbed?.Fit();
             FitToolsPanel();
+            PickTick();
             while (queue.TryDequeue(out var c)) waiting.Add(c);
             var cache = wf.GameFileCache;
             bool loaded = cache != null && cache.IsInited;  // false while the world loads
@@ -213,8 +224,22 @@ namespace MloStudio.CodeWalker
                 case "tools":
                     DockTools(new IntPtr(long.Parse(f[1], CultureInfo.InvariantCulture)));
                     break;
+                case "pick":
+                    pickReply = f.Length > 1 && f[1].Length > 0 ? f[1] : null;
+                    pickRay = null;
+                    wf.ShowSubtitle(pickReply != null
+                        ? "Click the spot for your interior (on the ground or a building)." : "", 30f);
+                    break;
                 case "quit":
-                    if (ourProject != null) MarkSaved(ourProject);
+                    // CodeWalker asks "Are you sure you want to quit?" while any
+                    // project is open. Ours is only MLO Studio's copy, so close it
+                    // quietly first; a project the user opened still asks.
+                    if (ourProject != null && WfField(wf, "ProjectForm") is CW.Project.ProjectForm pf
+                        && ReferenceEquals(pf.CurrentProjectFile, ourProject))
+                    {
+                        MarkSaved(ourProject);
+                        pf.CloseProject();
+                    }
                     timer.Stop();
                     wf.Close();
                     break;
@@ -222,6 +247,69 @@ namespace MloStudio.CodeWalker
                     Program.Log("unknown command: " + cmd);
                     break;
             }
+        }
+
+        // A plain left-click while MLO Studio waits for a pick: the point
+        // under the pointer, found the way CodeWalker's Ctrl+click finds it
+        // (its collision meshes). A drag is looking around, not a pick.
+        // Collision meshes only load once something asks for them, and the
+        // first ask just starts loading. So PickTick asks every tick while
+        // MLO Studio waits (as Ctrl+hover does every frame), and a click
+        // keeps its own ray and tries it again for a few seconds.
+        void Picked(MouseEventArgs e)
+        {
+            if (pickReply == null || e.Button != MouseButtons.Left) return;
+            if (Math.Abs(e.X - pickDown.X) > 3 || Math.Abs(e.Y - pickDown.Y) > 3) return;
+            var cam = WfField(wf, "camera") as CW.World.Camera;
+            if (cam == null) { Program.Log("pick: CodeWalker's camera not found"); return; }
+            pickRay = new SharpDX.Ray(cam.MouseRay.Position + cam.Position, cam.MouseRay.Direction);
+            pickClicked = DateTime.UtcNow;
+            PickTick();
+        }
+
+        const double PickWaitSeconds = 3;
+
+        void PickTick()
+        {
+            if (pickReply == null) return;
+            CW.World.SpaceRayIntersectResult hit;
+            var renderer = WfField(wf, "Renderer") as CW.Rendering.Renderer;
+            object sync = renderer?.RenderSyncRoot;
+            if (sync == null || !Monitor.TryEnter(sync, 20)) return;  // the next tick tries again
+            try
+            {
+                hit = pickRay is SharpDX.Ray ray ? wf.Raycast(ray) : wf.GetSpaceMouseRay();
+            }
+            finally { Monitor.Exit(sync); }
+            if (pickRay == null) return;  // only keeping the collisions under the pointer loaded
+            if (!hit.Hit)
+            {
+                if ((DateTime.UtcNow - pickClicked).TotalSeconds < PickWaitSeconds) return;
+                var space = WfField(wf, "space") as CW.World.Space;
+                Program.Log($"pick: no hit for {pickRay}; space inited={space?.Inited}, " +
+                            $"bounds={(space?.BoundsStore != null)}");
+                pickRay = null;
+                wf.ShowSubtitle("Nothing solid there. Click the ground or a building.", 8f);
+                return;
+            }
+            pickRay = null;
+            var p = hit.Position;
+            string F3(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+            try
+            {
+                // Written whole, then renamed: MLO Studio never reads half a file.
+                var tmp = pickReply + ".tmp";
+                File.WriteAllText(tmp, $"{F3(p.X)} {F3(p.Y)} {F3(p.Z)}");
+                if (File.Exists(pickReply)) File.Delete(pickReply);
+                File.Move(tmp, pickReply);
+                Program.Log($"picked {p}");
+                wf.ShowSubtitle($"Sent to MLO Studio: {F3(p.X)}, {F3(p.Y)}, {F3(p.Z)}", 6f);
+            }
+            catch (Exception ex)
+            {
+                Program.Log("pick: " + ex.Message);
+            }
+            pickReply = null;
         }
 
         // Selects in CodeWalker what is selected in MLO Studio, so it's
@@ -291,8 +379,18 @@ namespace MloStudio.CodeWalker
             var panel = WfField(wf, "ToolsPanel") as Panel
                 ?? throw new MissingFieldException("WorldForm.ToolsPanel not found in this CodeWalker version");
             // Its own show/hide/expand/drag controls make no sense in the sidebar.
-            foreach (var name in new[] { "ToolsPanelShowButton", "ToolsPanelHideButton", "ToolsPanelExpandButton", "ToolsDragPanel" })
+            foreach (var name in new[] { "ToolsPanelHideButton", "ToolsPanelExpandButton", "ToolsDragPanel" })
                 if (WfField(wf, name) is Control c) c.Visible = false;
+            // Except that every click in the 3D view gives the show button the
+            // keyboard focus (so no text box keeps it), and CodeWalker reads
+            // WASD from whatever has the focus. Hidden, it can't take it, and
+            // the keys went nowhere. So it stays "visible", out of sight.
+            if (WfField(wf, "ToolsPanelShowButton") is Control show)
+            {
+                show.Visible = true;
+                show.Bounds = new System.Drawing.Rectangle(-50, -50, 1, 1);
+            }
+            LogInput();
             panel.Anchor = AnchorStyles.Top | AnchorStyles.Left;  // don't follow CodeWalker's window around
             MarkVisible();
             panel.Visible = true;
@@ -317,6 +415,16 @@ namespace MloStudio.CodeWalker
             toolsEmbed = Embed.Into(toolsScroll, host);
             FitToolsPanel();
             Program.Log("tools panel shown in MLO Studio's sidebar, window " + host);
+        }
+
+        // Logs the first few clicks and keys in the 3D view, with where the
+        // keyboard focus ended up: moving around needs CodeWalker to have it.
+        void LogInput()
+        {
+            int clicks = 0, keys = 0;
+            string Focus() => $"focus in CodeWalker={wf.ContainsFocus}, on {wf.ActiveControl?.Name ?? "nothing"}";
+            wf.MouseDown += (s, e) => { if (clicks++ < 3) Program.Log($"3D view click {e.Button}: {Focus()}"); };
+            wf.KeyDown += (s, e) => { if (keys++ < 5) Program.Log($"3D view key {e.KeyCode}: {Focus()}"); };
         }
 
         // ToolsPanel's size in CodeWalker's WorldForm designer (dev48): every
@@ -470,6 +578,7 @@ namespace MloStudio.CodeWalker
             p.HasChanged = false;
             foreach (var y in p.YtypFiles) if (y != null) y.HasChanged = false;
             foreach (var y in p.YmapFiles) if (y != null) y.HasChanged = false;
+            foreach (var y in p.YbnFiles) if (y != null) y.HasChanged = false;  // collisions (walls.py)
         }
 
         void Frame(SharpDX.Vector3 pos, SharpDX.Vector3? size)

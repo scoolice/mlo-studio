@@ -111,10 +111,21 @@ Put all of these in one folder, your "assets folder".
 
 ## Step 4 - Find a world position
 
-1. Open CodeWalker and fly to where the building should go.
+The easy way, in MLO Studio's 3D view (CodeWalker inside MLO Studio):
+
+1. Click in the 3D view, then fly to where the building should go: W, A, S
+   and D move, hold the left mouse button and drag to look around, and hold
+   Shift to go faster.
 2. Find an empty spot (or an existing building with a hollow inside).
-3. Note the X, Y, Z coordinates shown in CodeWalker. Z is the height of the
-   floor.
+3. Use Tools > Pick position in the 3D view (or the "Pick position in the
+   3D view" button in the project settings: click empty space in the
+   planner to see them).
+4. Click the spot on the ground. The interior moves there: that point
+   becomes its origin (0, 0, 0), so the floor sits at that height. Set its
+   Heading in the project settings to turn it.
+
+Or by hand: in CodeWalker, note the X, Y, Z coordinates, then type them into
+World X, Y and Z in the project settings. Z is the height of the floor.
 
 Away from busy areas is easiest for a first try, so the interior doesn't
 clash with existing map objects.

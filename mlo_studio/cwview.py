@@ -12,7 +12,7 @@ import os
 import subprocess
 import tempfile
 
-from . import cwconvert
+from . import cwconvert, walls
 from .model import Project
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 
@@ -44,8 +44,8 @@ def check_project(p: Project) -> None:
     if not p.imported and (p.pos_x, p.pos_y, p.pos_z) == (0.0, 0.0, 0.0):
         raise ViewError(
             "This interior has no world position yet.\n\n"
-            "Click empty space in the planner and set World X, Y and Z "
-            "(or use Paste position from CodeWalker).")
+            "Use Tools > Pick position in the 3D view and click the spot in "
+            "CodeWalker, or click empty space in the planner and set World X, Y and Z.")
 
 
 def frame(p: Project) -> tuple[float, float, float, float, float, float]:
@@ -64,11 +64,12 @@ def write_xml(p: Project, out_dir: str | None = None) -> tuple[list[str], list[f
     thread, so later edits can't change it half-way). Returns the XML paths,
     .ytyp first, and the camera frame. The .ymap keeps the placement's own
     file name, so in CodeWalker it replaces the game's copy instead of adding
-    a second one."""
+    a second one. Walls MLO Studio makes go first (see walls.py), with the
+    preview copy of their collision."""
     check_project(p)
     xml_dir = os.path.join(out_dir or view_folder(), "xml")
     os.makedirs(xml_dir, exist_ok=True)
-    files = []
+    files = walls.write_xml(p, xml_dir, preview=True)
     for name, text in ((f"{ytyp_name(p)}.ytyp", build_ytyp(p)), (f"{ymap_name(p)}.ymap", build_ymap(p))):
         path = os.path.join(xml_dir, name + ".xml")
         with open(path, "w", encoding="utf-8") as fh:
@@ -96,11 +97,16 @@ ASSET_ORDER = (".ytd", ".ydr", ".ydd", ".yft", ".ybn", ".ytyp")
 def asset_files(p: Project) -> list[str]:
     """Binary files from the project's Assets folder, so CodeWalker can show a
     new interior's own models (they aren't in the game). Ordered for loading.
-    Skips a .ytyp/.ymap with the name we build (ours replaces it)."""
+    Skips files with a name we build (ours replaces them)."""
     folder = p.assets_folder
     if not folder or not os.path.isdir(folder):
         return []
     ours = {f"{ytyp_name(p)}.ytyp".lower(), f"{ymap_name(p)}.ymap".lower()}
+    if p.walls:
+        ours |= {f"{n}.ydr".lower() for n in p.walls}
+        ours |= {f"{walls.ytyp_name(p)}.ytyp".lower(), f"{p.name}_preview.ybn".lower()}
+        if walls.wall_entities(p):
+            ours.add(f"{walls.collision_name(p)}.ybn".lower())
     found = []
     for root, _dirs, names in os.walk(folder):
         for n in names:
@@ -203,6 +209,36 @@ def selection_fields(p: Project, obj) -> list[str]:
 def say(text: str) -> bool:
     """Shows a note over CodeWalker's view (one line)."""
     return send(["say", " ".join(text.split())])
+
+
+def pick_file() -> str:
+    return os.path.join(view_folder(), "picked.txt")
+
+
+def start_pick(path: str | None = None) -> bool:
+    """Asks the add-on for the world point of the next click in the 3D view;
+    it writes it to `path` (see read_pick). False if it isn't running."""
+    path = path or pick_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)  # an old answer must not look like this one's
+    return send(["pick", path])
+
+
+def cancel_pick() -> bool:
+    return send(["pick"])
+
+
+def read_pick(path: str | None = None) -> tuple[float, float, float] | None:
+    """The picked point once the add-on has written it (then the file goes)."""
+    path = path or pick_file()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            nums = [float(v) for v in fh.read().split()]
+        os.remove(path)
+    except (OSError, ValueError):
+        return None
+    return tuple(nums[:3]) if len(nums) >= 3 else None
 
 
 def quit_codewalker() -> bool:

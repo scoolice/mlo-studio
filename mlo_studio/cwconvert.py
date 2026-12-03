@@ -33,6 +33,8 @@ foreach ($path in $Xml) {
   $outName = $name.Substring(0, $name.Length - $trim)
   if ($outName.EndsWith('.ytyp')) { $f = New-Object CodeWalker.GameFiles.YtypFile }
   elseif ($outName.EndsWith('.ymap')) { $f = New-Object CodeWalker.GameFiles.YmapFile }
+  elseif ($outName.EndsWith('.ydr')) { $f = New-Object CodeWalker.GameFiles.YdrFile }
+  elseif ($outName.EndsWith('.ybn')) { $f = New-Object CodeWalker.GameFiles.YbnFile }
   else { throw "Unexpected file type: $name" }
   $f.Load($data)
   [IO.File]::WriteAllBytes((Join-Path $OutDir $outName), $data)

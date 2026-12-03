@@ -152,6 +152,8 @@ class Project:
     heading: float = 0.0
     lod_dist: float = 200.0
     assets_folder: str = ""              # folder with your .ydr/.ybn/.ytd
+    collision: str = ""                  # the interior's collision .ybn (no extension), "" = none
+    walls: dict = field(default_factory=dict)  # wall types MLO Studio makes: name -> meshgen.Wall settings
     # Map underlay: a north-up top-down image placed in WORLD coordinates.
     underlay_path: str = ""
     underlay_x: float = 0.0              # world X of the image's top-left pixel

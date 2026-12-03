@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from . import cwconvert
+from . import cwconvert, walls
 from .model import Project
 from .xmlgen import build_ytyp, build_ymap, writes_ymap, ymap_name, ytyp_name
 
@@ -13,6 +13,9 @@ STREAM_EXTS = {".ydr", ".ybn", ".ytd", ".ydd", ".yft", ".ycd", ".ytyp", ".ymap"}
 
 
 def fxmanifest(p: Project) -> str:
+    extra = ""
+    if p.walls:  # the archetypes of the walls MLO Studio made
+        extra = f"data_file 'DLC_ITYP_REQUEST' 'stream/{walls.ytyp_name(p)}.ytyp'\n"
     return f"""fx_version 'cerulean'
 game 'gta5'
 lua54 'yes'
@@ -24,7 +27,7 @@ version '1.0.0'
 this_is_a_map 'yes'
 
 data_file 'DLC_ITYP_REQUEST' 'stream/{ytyp_name(p)}.ytyp'
-"""
+{extra}"""
 
 
 CONVERT_MANUAL = """FiveM can only stream *binary* files, so the XML in xml_source/ must be
@@ -110,6 +113,12 @@ def build_resource(p: Project, out_dir: str,
         with open(xml_paths[-1], "w", encoding="utf-8") as fh:
             fh.write(text)
     log.append("wrote " + " and ".join(f"xml_source/{fn}.xml" for fn, _ in outputs))
+    made = walls.write_xml(p, xml_dir)  # walls MLO Studio makes: models, collision, archetypes
+    if made:
+        xml_paths += made
+        outputs += [(os.path.basename(x)[:-4], None) for x in made]
+        log.append(f"made {len(made)} file(s) for the walls: "
+                   + ", ".join(os.path.basename(x)[:-4] for x in made))
     if p.is_copy and not p.placement_raw:
         log.append("WARNING: no placement .ymap written, so the copy isn't placed anywhere. "
                    "Import the original's placement (File menu) and build again.")

@@ -133,8 +133,12 @@ class PropsPanel(ttk.Frame):
             self.room_info.grid(row=row, column=0, columnspan=3, sticky="w", pady=(6, 0))
             row += 1
         if obj is None:
+            ttk.Button(self, text="Pick position in the 3D view",
+                       command=self.app.pick_position).grid(row=row, column=0, columnspan=3,
+                                                            sticky="ew", pady=(8, 0))
+            row += 1
             pos = ttk.Frame(self)
-            pos.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+            pos.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(4, 0))
             ttk.Button(pos, text="Paste position from CodeWalker",
                        command=self.app.paste_position).pack(side="left", fill="x", expand=True)
             ttk.Button(pos, text="Copy position",
@@ -306,6 +310,7 @@ class App(tk.Tk):
         self.scan_issues = []
         self._issue_objs = {}
         self.settings = cwconvert.load_settings()
+        self._pick_id = None  # set while waiting for a click in the 3D view
 
         self._build_menu()
         self._build_layout()
@@ -388,6 +393,7 @@ class App(tk.Tk):
 
         tm = tk.Menu(m, tearoff=0)
         tm.add_command(label="View in CodeWalker", accelerator="F5", command=self.view_in_codewalker)
+        tm.add_command(label="Pick position in the 3D view", command=self.pick_position)
         tm.add_separator()
         tm.add_command(label="Check resource folder...", command=self.scan_folder)
         tm.add_separator()
@@ -1237,6 +1243,46 @@ class App(tk.Tk):
             self.canvas.fit_view()
         self.set_status(f"Interior moved to {p.pos_x:.2f}, {p.pos_y:.2f}, {p.pos_z:.2f}"
                         + (f", heading {p.heading:g}" if len(nums) >= 4 else ""))
+
+    PICK_TIMEOUT = 120  # seconds to wait for the click
+
+    def pick_position(self):
+        """Moves the interior to the point you click in CodeWalker's 3D view."""
+        if self._pick_id is not None:  # picking again cancels
+            self.after_cancel(self._pick_id)
+            self._pick_id = None
+            cwview.cancel_pick()
+            self.set_status("Stopped waiting for a click in the 3D view.")
+            return
+        if not cwview.start_pick():
+            messagebox.showinfo(APP_NAME, "The 3D view isn't running.\n\nUse View > Four views, "
+                                "or View > Restart the 3D view, wait for CodeWalker to load, "
+                                "and try again.")
+            return
+        self.set_status("Click the spot for your interior in the 3D view (on the ground or a "
+                        "building). Fly there first with WASD. Pick again to cancel.")
+        self._pick_poll(time.monotonic() + self.PICK_TIMEOUT)
+
+    def _pick_poll(self, deadline):
+        xyz = cwview.read_pick()
+        if xyz is None:
+            if time.monotonic() < deadline:
+                self._pick_id = self.after(200, lambda: self._pick_poll(deadline))
+            else:
+                self._pick_id = None
+                cwview.cancel_pick()
+                self.set_status("Stopped waiting for a click in the 3D view.")
+            return
+        self._pick_id = None
+        p = self.project
+        p.pos_x, p.pos_y, p.pos_z = (round(v, 3) for v in xyz)
+        self.props.obj = "unset"  # show the new numbers if the project settings are open
+        self.select(self.selection)
+        self.changed()
+        if self.canvas.world_view:
+            self.canvas.fit_view()
+        self.set_status(f"Interior moved to {p.pos_x:.2f}, {p.pos_y:.2f}, {p.pos_z:.2f}. "
+                        "Set its heading in the project settings to turn it.")
 
     def copy_position(self):
         p = self.project

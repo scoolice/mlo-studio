@@ -140,6 +140,36 @@ class ImportedInUi(unittest.TestCase):
                 time.sleep(0.02)
         view.assert_called_once_with(quiet=True)
 
+    def test_pick_position_moves_the_interior(self):
+        import time
+        from mlo_studio import cwview
+        answers = [None, None, (215.5, -810.25, 30.75)]
+        with mock.patch.object(cwview, "start_pick", return_value=True), \
+             mock.patch.object(cwview, "read_pick", side_effect=lambda: answers.pop(0)), \
+             mock.patch.object(cwview, "send", return_value=True):
+            self.app.pick_position()
+            end = time.time() + 3
+            while answers and time.time() < end:
+                self.app.update()
+                time.sleep(0.05)
+            self.app.update()
+        p = self.p
+        self.assertEqual((p.pos_x, p.pos_y, p.pos_z), (215.5, -810.25, 30.75))
+        self.assertIsNone(self.app._pick_id)
+        self.assertTrue(self.app.dirty)
+
+    def test_pick_position_again_cancels(self):
+        from mlo_studio import cwview
+        with mock.patch.object(cwview, "start_pick", return_value=True), \
+             mock.patch.object(cwview, "read_pick", return_value=None), \
+             mock.patch.object(cwview, "cancel_pick") as cancel:
+            self.app.pick_position()
+            self.assertIsNotNone(self.app._pick_id)
+            self.app.pick_position()
+        cancel.assert_called_once()
+        self.assertIsNone(self.app._pick_id)
+        self.assertTrue(self.unchanged())
+
     def _at(self, view, e):
         sx, sy = view.v2s(view.h(e.x, e.y), e.z)
         return SimpleNamespace(x=round(sx), y=round(sy))
@@ -171,6 +201,61 @@ class ImportedInUi(unittest.TestCase):
         self.assertAlmostEqual(e.y, y + 1, places=6)
         self.assertAlmostEqual(e.z, z + 1, places=6)
         self.assertTrue(self.app.dirty)
+
+    def _grab(self, view, obj, side, end):
+        self.app.select(obj)
+        view.fit_view()
+        self.app.update()
+        sx, sy = next((x, y) for x, y, s, e in view._handles(obj) if (s, e) == (side, end))
+        return round(sx), round(sy)
+
+    def test_resize_room_in_side_view(self):
+        view, r = self.app.side, self.p.rooms[0]
+        x1, x2, y1, y2, z1, z2 = r.x1, r.x2, r.y1, r.y2, r.z1, r.z2
+        sx, sy = self._grab(view, r, 2, 2)  # far edge, ceiling
+        step = view.scale  # one metre on screen
+        view.on_down(SimpleNamespace(x=sx, y=sy))
+        view.on_move(SimpleNamespace(x=sx + step, y=sy - step))
+        view.on_up(SimpleNamespace(x=sx + step, y=sy - step))
+        self.assertEqual((r.x1, r.x2, r.y1, r.z1), (x1, x2, y1, z1))
+        self.assertAlmostEqual(r.y2, y2 + 1, places=6)
+        self.assertAlmostEqual(r.z2, z2 + 1, places=6)
+        self.assertTrue(self.app.dirty)
+
+    def test_click_on_a_handle_changes_nothing(self):
+        view = self.app.front
+        sx, sy = self._grab(view, self.p.rooms[0], 1, 1)
+        view.on_down(SimpleNamespace(x=sx, y=sy))
+        view.on_move(SimpleNamespace(x=sx + 1, y=sy + 1))  # hand jitter
+        view.on_up(SimpleNamespace(x=sx + 1, y=sy + 1))
+        self.assertFalse(self.app.dirty)
+        self.assertTrue(self.unchanged())
+
+    def test_portal_height_from_the_side(self):
+        from mlo_studio.model import Portal, LIMBO
+        r = self.p.rooms[0]
+        pt = Portal(r.x1 + 1, r.y1, r.x1 + 2, r.y1, r.z1, r.z1 + 2.0, r.id, LIMBO)
+        self.p.portals.append(pt)
+        front, side = self.app.front, self.app.side
+        self.assertTrue(front._face_on(pt))
+        self.assertFalse(side._face_on(pt))
+        # Edge-on (side view): only its height.
+        sx, sy = self._grab(side, pt, None, 2)
+        step = side.scale / 2
+        side.on_down(SimpleNamespace(x=sx, y=sy))
+        side.on_move(SimpleNamespace(x=sx + 2 * step, y=sy - step))
+        side.on_up(SimpleNamespace(x=sx + 2 * step, y=sy - step))
+        # Handles snap to the grid like the top view's (this room's floor isn't on it).
+        self.assertAlmostEqual(pt.z2, self.app.canvas.snapv(r.z1 + 2.5), places=6)
+        self.assertEqual((pt.x1, pt.x2, pt.y1, pt.y2), (r.x1 + 1, r.x1 + 2, r.y1, r.y1))
+        # Face-on (front view): its width too.
+        sx, sy = self._grab(front, pt, 2, 1)
+        step = front.scale / 2
+        front.on_down(SimpleNamespace(x=sx, y=sy))
+        front.on_move(SimpleNamespace(x=sx + step, y=sy))
+        front.on_up(SimpleNamespace(x=sx + step, y=sy))
+        self.assertAlmostEqual(max(pt.x1, pt.x2), self.app.canvas.snapv(r.x1 + 2.5), places=6)
+        self.assertAlmostEqual(pt.y2, r.y1, places=6)
 
     def test_top_view_only_layout(self):
         self.app.layout_var.set("1")

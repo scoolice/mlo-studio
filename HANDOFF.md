@@ -44,10 +44,11 @@ also do the smaller Blender jobs: rooms with real walls, floors and ceilings,
 door openings, choosing a texture per surface, and placing props. Blender stays
 for anything bigger (curved walls, trim, custom models). Agreed plan, in order:
 
-1. **Spike:** generate one wall with a door-sized hole as `.ydr.xml` (visible)
-   and `.ybn.xml` (collision), convert with CodeWalker (as `cwconvert` already
-   does for `.ytyp`/`.ymap`), and check it in the 3D view, including
-   collision. This proves the approach before building on it.
+1. ~~**Spike:**~~ **done Dec 3 on the laptop**, seen in the 3D view: a wall with a
+   door-sized hole, its collision, and the collision following the wall when
+   it moves. See "Walls MLO Studio makes" below. There's no UI for wall types
+   yet (the spike project was written by a script), and nothing has been
+   tested in game.
 2. **Rooms with real walls:** each room gets floor, ceiling and walls, with
    holes wherever a portal sits on a wall (moving the portal moves the hole,
    live). Wall thickness and height are settings.
@@ -124,7 +125,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 127 tests
+python -m unittest discover -s tests -v        # 149 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -217,7 +218,11 @@ Built and working:
     `GetWindow(host, GW_CHILD)` twice a second. When CodeWalker arrives it
     sends `tools <hwnd>` and the open project (quietly; problems go to a
     `say` note over the 3D view). Opening a project while it's up sends it
-    too. `on_close` sends `quit` and waits up to 5 s.
+    too. `on_close` sends `quit` and waits up to 5 s. CodeWalker asks "Are
+    you sure you want to quit?" while any project is open
+    (`DXManager` → `WorldForm.ConfirmQuit`), so `quit` first closes the
+    add-on's own project quietly. `MarkSaved` also clears the `.ybn` files'
+    `HasChanged` flag, or swapping in a new version would ask to save them.
   - `tools <hwnd>` moves CodeWalker's `ToolsPanel` (the `<<` panel) into the
     sidebar frame `tools_host` under the notebook. It sits in a `Panel`
     (`Bridge.toolsScroll`) with its own `VScrollBar`, and that panel is what
@@ -263,10 +268,71 @@ Built and working:
     taskbar button that flashes for about 1 s at start, and the laptop's
     display scaling (cross-process child windows can misbehave when the two
     processes' DPI awareness differs).
+- **Moving around in the 3D pane** (fixed Dec 3 on the laptop): CodeWalker
+  reads WASD through `KeyPreview`, so a control inside it must have the
+  keyboard focus. Each click in the 3D view gives the focus to
+  `ToolsPanelShowButton`, but docking the tools had hidden that button, and a
+  hidden control can't take the focus. `DockTools` now keeps it "visible" at
+  1x1 px off-view. `LogInput` logs the first 3 clicks and 5 keys, with where
+  the focus went.
+- **Pick position in the 3D view** (Dec 3; Tools menu, and a button in the
+  project settings): this is how to place a new interior where there is none.
+  `cwview.start_pick` sends `pick <file>`. The add-on's `Picked` takes the
+  next plain left-click (a drag of more than 3 px is looking around), calls
+  CodeWalker's public `WorldForm.GetSpaceMouseRay()` (collision meshes, the
+  same as Ctrl+click), and writes "x y z" to the file (write, then rename).
+  `App._pick_poll` reads it every 200 ms, for up to 2 minutes; picking again
+  cancels. Only the position is set: the point becomes the interior's origin,
+  and the heading is kept. This is the first data going from CodeWalker back to
+  MLO Studio (a file, because the pipe only goes one way). Selection sync back
+  (task 3) could use the same approach. Gotcha: collision meshes load only
+  when something asks for them, and the first ask just starts loading. So
+  while a pick is waiting, `PickTick` raycasts under the pointer every tick
+  (as Ctrl+hover does each frame), and a click keeps its own ray, retrying it
+  for 3 s under `Renderer.RenderSyncRoot`.
+- **Resizing in the front and side views** (Dec 3): a selected room's corners
+  drag its sideways edge and floor/ceiling (`ElevationCanvas._handles` /
+  `_resize`). A portal seen face-on (running along the view's axis) gets
+  four corners; edge-on it gets only top and bottom, for its height. Handles
+  snap to the grid at absolute positions, like the top view's.
+- **Walls MLO Studio makes** (Dec 3, the one-stop shop's spike; verified in
+  the 3D view on the laptop):
+  - `meshgen.py`: `Wall` (width, height, thickness, optional door) gives
+    `solid_boxes()` (3 with a door) and `mesh()` (flat-shaded quads, UVs 1 per
+    metre, counter-clockwise as seen from the normal, as in Rockstar's
+    models). `ydr_xml` writes a drawable with `default.sps` and an embedded
+    64x64 A8R8G8B8 `.dds` (`plaster_dds`); `ybn_xml` writes a Composite with
+    one GeometryBVH of `Box` polygons, whose vertices are offsets from
+    `GeometryCenter`. A box is 4 vertices: (x1,y1,z1) (x2,y1,z2) (x1,y2,z2)
+    (x2,y2,z1), as Rockstar's. CodeWalker builds the BVH when converting.
+    `archetype_ytyp_xml` writes the `CBaseArchetypeDef`s. The references were
+    `v_66_duct.ydr` and `v_shop_247.ybn`, exported with `tools/exportxml.ps1`
+    (which now does `.ydr` and `.ybn` too). `cwconvert` converts `.ydr` and
+    `.ybn` as well.
+  - `walls.py`: `Project.walls` (name -> `Wall` settings) are wall types; an
+    entity with that archetype places one. `write_xml` writes the models,
+    `<interior>.ybn` (every placed wall's boxes, so collision follows the
+    walls), `<interior>_walls.ytyp`, and for the 3D view only
+    `<interior>_preview.ybn` in world space. `cwview.write_xml` sends them
+    first; `build_resource` puts them in `stream/` (no preview) and adds a
+    `DLC_ITYP_REQUEST` line for the walls' `.ytyp`.
+  - Interior collision is linked as Rockstar's is: the MLO's
+    `physicsDictionary` is the `.ybn` name (`walls.collision_name`:
+    `Project.collision`, or the interior's name when it has walls).
+  - Why the preview copy: **CodeWalker only draws collision for interiors
+    already in the game.** `RenderWorldCollisionMeshes` lists visible MLOs
+    whose ybn is in the game files, and `ProjectForm.GetVisibleYbns` can only
+    replace those entries, never add one. A project `.ybn` named like a
+    visible MLO is also kept out of the world list. So a new interior's
+    collision never shows; the world-space copy under another name does.
+  - Not done: a UI for wall types (the spike project was written by a
+    script), joining walls at corners, rooms that make their own walls
+    (plan step 2), and any test in game.
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findmlo.ps1` finds which `.ytyp` defines an interior and which placement
     ymaps put interiors near a position;
-  - `exportxml.ps1` is the same as RPF Explorer's Export XML;
+  - `exportxml.ps1` is the same as RPF Explorer's Export XML (`.ytyp`,
+    `.ymap`, `.ydr` with its textures, `.ybn`);
   - `dumpmesh.ps1` dumps an archive's `.ydr` models as JSON (vertices and
     triangles);
   - `dumpvanilla.ps1` builds the vanilla test set;
@@ -285,7 +351,9 @@ Built and working:
 3. **Selection the other way**: click in CodeWalker and the item is selected
    in MLO Studio.
 3b. **The one-stop-shop plan** under "Direction" above (walls, doors,
-   textures, props) is the main next piece of work; start with its spike.
+   textures, props) is the main next piece of work. The spike is done (see
+   "Walls MLO Studio makes"). Next: a UI to add wall types and place them,
+   then rooms that make their own walls, with holes at their portals.
 4. **Separate copy per location** (the owner's 24/7 goal): **built Dec 3,
    not tested in game.** File > Make a copy for this location... renames the
    imported MLO. `Project.is_copy` (imported and the name differs, ignoring
@@ -392,14 +460,16 @@ mlo_studio/
   packager.py               build_resource (FiveM resource folder)
   validate.py               validate_project, scan_resource
   canvas.py                 PlanCanvas (top view)
-  elevation.py              ElevationCanvas (front and side views)
+  elevation.py              ElevationCanvas (front and side views; move and resize)
+  meshgen.py                wall shape -> model (.ydr.xml + .dds) and collision (.ybn.xml) XML
+  walls.py                  a project's wall types -> generated files, collision that follows the walls
   app.py                    main window, four-view layout, 3D pane, menus, PropsPanel, dialogs
   GUIDE.md                  beginner guide (F1); has "Editing an interior that already exists"
 codewalker_addon/           C# net48 add-on that drives the user's CodeWalker:
                             Program.cs (start), Bridge.cs (pipe commands), Embed.cs (into MLO Studio),
                             FullSpeed.cs (render while not the active window)
 tools/                      PowerShell + Python helpers for game files (cwenv.ps1 is shared)
-tests/                      test_core, test_cwbridge, test_cwconvert, test_cwview, test_lossless, test_setup_check, test_ui
+tests/                      test_core, test_cwbridge, test_cwconvert, test_cwview, test_lossless, test_setup_check, test_ui, test_walls
 ```
 
 ## Conventions and gotchas

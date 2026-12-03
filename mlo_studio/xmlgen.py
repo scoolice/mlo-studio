@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from xml.sax.saxutils import escape
 
+from . import walls
 from .cwbridge import MLO_SLOT, entity_values, placement_values, portal_values, room_values
 from .model import Project, Entity, Room, Portal, UNLISTED, heading_quat
 
@@ -248,9 +249,11 @@ def _new_mlo_el(p: Project) -> ET.Element:
     _el(el, "bsRadius", value=f(math.dist((bx1, by1, bz1), (bx2, by2, bz2)) / 2))
     _el(el, "hdTextureDist", value=f(float(p.lod_dist)))
     _el(el, "name", p.name)
-    for tag in ("textureDictionary", "clipDictionary", "drawableDictionary",
-                "physicsDictionary"):
+    for tag in ("textureDictionary", "clipDictionary", "drawableDictionary"):
         _el(el, tag)
+    # The interior's collision .ybn, in its own space (as Rockstar's: the 24/7's
+    # is v_shop_247.ybn, and one file serves all 9 stores).
+    _el(el, "physicsDictionary", walls.collision_name(p))
     _el(el, "assetType", "ASSET_TYPE_ASSETLESS")  # as every vanilla MLO
     _el(el, "assetName", p.name)
     _el(el, "extensions")

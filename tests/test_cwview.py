@@ -105,6 +105,33 @@ class Send(unittest.TestCase):
             self.assertFalse(cwview.send(["goto", "0", "0", "0"]))
 
 
+class Pick(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "view", "picked.txt")
+
+    def test_start_clears_an_old_answer_and_sends(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as fh:
+            fh.write("1 2 3")
+        with mock.patch.object(cwview, "send", return_value=True) as send:
+            self.assertTrue(cwview.start_pick(self.path))
+        send.assert_called_once_with(["pick", self.path])
+        self.assertIsNone(cwview.read_pick(self.path))
+
+    def test_read_once(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as fh:
+            fh.write("376.14 329.265 102.566")
+        self.assertEqual(cwview.read_pick(self.path), (376.14, 329.265, 102.566))
+        self.assertIsNone(cwview.read_pick(self.path))  # used up
+
+    def test_not_running(self):
+        with mock.patch.object(cwview, "send", return_value=False):
+            self.assertFalse(cwview.start_pick(self.path))
+
+
 class Show(unittest.TestCase):
     def test_sends_when_running_and_starts_when_not(self):
         with mock.patch.object(cwview, "convert", return_value=["x.ytyp", "x.ymap"]), \

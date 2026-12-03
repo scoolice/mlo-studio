@@ -3,7 +3,8 @@
 Like the top view they work in the interior's local metres. The front view
 looks along +Y (X to the right), the side view looks along -X (Y to the
 right). Click to select, drag to move (sideways and up/down), wheel to zoom,
-right or middle drag to pan.
+right or middle drag to pan. A selected room or portal shows handles: drag
+one to resize it sideways and in height.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import tkinter as tk
 
 from .canvas import (AXIS, BG, GRID_MAJOR, GRID_MINOR, PORTAL_EXT, PORTAL_INT, ROOM_COLORS,
                      SEL, _blend)
-from .model import Entity, Portal
+from .model import Entity, Portal, Room
 
 VIEWS = {
     "front": ("x", "Front  (X →  Z ↑)"),
@@ -22,6 +23,7 @@ VIEWS = {
 
 class ElevationCanvas(tk.Canvas):
     DRAG_START = 4  # pixels the mouse must move before a drag changes anything
+    HANDLE = 7      # px, as the top view's
 
     def __init__(self, master, app, view: str):
         super().__init__(master, bg=BG, highlightthickness=0, cursor="arrow")
@@ -138,6 +140,10 @@ class ElevationCanvas(tk.Canvas):
             else:
                 self.create_rectangle(*a, *b, outline=col, width=2, dash=(5, 3))
 
+        for sx, sy, _, _ in self._handles(sel):
+            r = self.HANDLE / 2
+            self.create_rectangle(sx - r, sy - r, sx + r, sy + r, fill=SEL, outline="")
+
         for e in self._entities():
             sx, sy = self.v2s(self.h(e.x, e.y), e.z)
             col = "#7bed9f" if e.entity_set else "#dfe4ea"
@@ -166,6 +172,52 @@ class ElevationCanvas(tk.Canvas):
         self.create_text(w - 10, 10, text=self.label, anchor="ne", fill="#8b929e",
                          font=("Segoe UI", 10, "bold"))
 
+    # ---------------------------------------------------------- resize handles
+    def _face_on(self, pt) -> bool:
+        """True if this view sees the portal's face: it runs along the view's
+        sideways axis, so its width can be dragged here too."""
+        along = abs(pt.x2 - pt.x1) if self.axis == "x" else abs(pt.y2 - pt.y1)
+        across = abs(pt.y2 - pt.y1) if self.axis == "x" else abs(pt.x2 - pt.x1)
+        return along > 1e-6 and across < 1e-6
+
+    def _handles(self, obj):
+        """The selected room's or portal's handles: (sx, sy, side, end), where
+        side is which sideways edge it moves (1 low, 2 high, None) and end
+        which height (1 bottom, 2 top)."""
+        if isinstance(obj, Room) and obj in self._rooms():
+            h1, h2, z1, z2 = self._span(obj)
+            corners = [(h1, z1, 1, 1), (h2, z1, 2, 1), (h2, z2, 2, 2), (h1, z2, 1, 2)]
+        elif isinstance(obj, Portal) and obj in self._portals():
+            h1, h2, z1, z2 = self._span(obj)
+            if self._face_on(obj):
+                corners = [(h1, z1, 1, 1), (h2, z1, 2, 1), (h2, z2, 2, 2), (h1, z2, 1, 2)]
+            else:  # edge-on: only its height
+                corners = [((h1 + h2) / 2, z1, None, 1), ((h1 + h2) / 2, z2, None, 2)]
+        else:
+            return []
+        return [(*self.v2s(h, z), side, end) for h, z, side, end in corners]
+
+    def _handle_at(self, sx, sy):
+        for hx, hy, side, end in self._handles(self.app.selection):
+            if abs(hx - sx) <= self.HANDLE and abs(hy - sy) <= self.HANDLE:
+                return side, end
+        return None
+
+    def _resize(self, obj, side, end, hv, zv):
+        if end == 1:
+            obj.z1 = zv
+        else:
+            obj.z2 = zv
+        if side is None:
+            return
+        a = "x" if self.axis == "x" else "y"
+        if isinstance(obj, Room):  # normalized when the drag started: 1 is the low edge
+            setattr(obj, f"{a}{side}", hv)
+        else:  # the portal's end on that side
+            p1, p2 = getattr(obj, f"{a}1"), getattr(obj, f"{a}2")
+            low = 1 if p1 <= p2 else 2
+            setattr(obj, f"{a}{low if side == 1 else 3 - low}", hv)
+
     # ---------------------------------------------------------- hit testing
     def hit(self, sx, sy):
         hv, zv = self.s2v(sx, sy)
@@ -188,6 +240,13 @@ class ElevationCanvas(tk.Canvas):
     def on_down(self, ev):
         self.focus_force()  # take the keys back from CodeWalker's pane
         self._press = (ev.x, ev.y)
+        handle = self._handle_at(ev.x, ev.y)
+        if handle:
+            obj = self.app.selection
+            if isinstance(obj, Room):
+                obj.normalize()
+            self._drag = {"obj": obj, "handle": handle, "orig": _state(obj), "moved": False}
+            return
         obj = self.hit(ev.x, ev.y)
         self.app.select(obj)
         if obj is not None:
@@ -205,8 +264,14 @@ class ElevationCanvas(tk.Canvas):
             d["active"] = True
         snap = self.app.canvas.snapv
         hv, zv = self.s2v(ev.x, ev.y)
-        dh, dz = snap(hv - d["start"][0]), snap(zv - d["start"][1])
         obj, o = d["obj"], d["orig"]
+        if "handle" in d:
+            self._resize(obj, *d["handle"], snap(hv), snap(zv))
+            d["moved"] = d["moved"] or _state(obj) != o
+            self.app.redraw_views()
+            self.app.props.refresh_values()
+            return
+        dh, dz = snap(hv - d["start"][0]), snap(zv - d["start"][1])
         dx, dy = (dh, 0.0) if self.axis == "x" else (0.0, dh)
         if isinstance(obj, Entity):
             obj.x, obj.y, obj.z = o[0] + dx, o[1] + dy, o[2] + dz
@@ -221,13 +286,19 @@ class ElevationCanvas(tk.Canvas):
         d, self._drag = self._drag, None
         if not d or not d["moved"]:
             return
-        if isinstance(d["obj"], Portal):
-            self.project.portal_moved(d["obj"])
+        obj = d["obj"]
+        if isinstance(obj, Room):
+            obj.normalize()  # dragged past the opposite edge: still a proper box
+        if isinstance(obj, Portal):
+            if obj.z1 > obj.z2:
+                obj.z1, obj.z2 = obj.z2, obj.z1
+            self.project.portal_moved(obj)
         self.app.changed()
 
     def on_hover(self, ev):
         hv, zv = self.s2v(ev.x, ev.y)
         self.app.set_status(f"local {self.axis} {hv:7.2f}  z {zv:7.2f}")
+        self.config(cursor="sizing" if self._handle_at(ev.x, ev.y) else "arrow")
 
     def on_wheel(self, ev):
         factor = 1.15 if ev.delta > 0 else 1 / 1.15
