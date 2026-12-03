@@ -314,7 +314,7 @@ def mlo(root, name="hash_08EFAAB9"):
     return next(i for i in root.findall("archetypes/Item") if i.findtext("name") == name)
 
 
-class Lossless(unittest.TestCase):
+class FixtureCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -333,6 +333,9 @@ class Lossless(unittest.TestCase):
     def items(self, root, path):
         return mlo(root).findall(path)
 
+
+
+class Lossless(FixtureCase):
     # --- unedited ------------------------------------------------------
     def test_unedited_export_is_identical(self):
         self.assertEqual(canon(self.export()), canon(self.orig))
@@ -442,7 +445,7 @@ class Lossless(unittest.TestCase):
         self.assertEqual(out.findtext("dependencies/Item"), "some_dependency")
 
 
-class ImportedValidation(Lossless):
+class ImportedValidation(FixtureCase):
     def errors(self):
         return [i.message for i in validate_project(self.p) if i.severity == ERROR]
 
