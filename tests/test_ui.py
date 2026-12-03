@@ -87,6 +87,21 @@ class ImportedInUi(unittest.TestCase):
         self.assertEqual(pt.z2, 2.0)
         self.assertEqual((pt.room_from, pt.room_to), links)
 
+    def test_make_copy(self):
+        from mlo_studio import app as A
+        with mock.patch.object(A.simpledialog, "askstring", return_value="My_Copy"), \
+                mock.patch.object(A.messagebox, "askyesno", return_value=False):
+            self.app.make_copy()
+        self.assertEqual((self.p.name, self.p.resource_name), ("my_copy", "my_copy"))
+        self.assertTrue(self.p.is_copy)
+
+    def test_make_copy_cancelled_changes_nothing(self):
+        from mlo_studio import app as A
+        with mock.patch.object(A.simpledialog, "askstring", return_value=None):
+            self.app.make_copy()
+        self.assertFalse(self.p.is_copy)
+        self.assertTrue(self.unchanged())
+
 
 if __name__ == "__main__":
     unittest.main()

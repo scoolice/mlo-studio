@@ -168,10 +168,20 @@ class Project:
     mlo_orig: dict = field(default_factory=dict)
     limbo_raw: str = ""                  # room 0 as imported
     file_raw: str = ""                   # the whole CMapTypes, MLO replaced by a slot
+    # The placement .ymap imported for an imported MLO, so a copy can replace it.
+    placement_raw: str = ""              # the whole CMapData as imported
+    placement_name: str = ""             # its file name, without .ymap
+    placement_orig: dict = field(default_factory=dict)  # index of the instance, values
 
     @property
     def imported(self) -> bool:
         return bool(self.mlo_raw)
+
+    @property
+    def is_copy(self) -> bool:
+        """An imported MLO under a new name: it goes in its own .ytyp, and the
+        original file (still used by the other places that load it) is left alone."""
+        return self.imported and self.name.lower() != self.mlo_orig.get("name", "").lower()
 
     # ---- lookups -------------------------------------------------------
     def room_by_id(self, rid: str):

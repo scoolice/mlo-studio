@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from xml.sax.saxutils import escape
 
-from .cwbridge import MLO_SLOT, entity_values, portal_values, room_values
+from .cwbridge import MLO_SLOT, entity_values, placement_values, portal_values, room_values
 from .model import Project, Entity, Room, Portal, UNLISTED, heading_quat
 
 
@@ -320,7 +320,10 @@ def build_mlo_element(p: Project) -> ET.Element:
 
 
 def ytyp_name(p: Project) -> str:
-    """File name (without .ytyp) to write: the source file's name for imports."""
+    """File name (without .ytyp) to write: the source file's name for imports,
+    the new MLO name for a copy (so the original file isn't replaced)."""
+    if p.is_copy:
+        return p.name
     return p.ytyp_name or p.name
 
 
@@ -332,6 +335,14 @@ def build_ytyp(p: Project) -> str:
         slot = arch.find(MLO_SLOT)
         arch.insert(list(arch).index(slot), mlo)
         arch.remove(slot)
+        if p.is_copy:
+            # The plain archetypes (walls, props) stay, so the copy has what it
+            # uses. Other interiors in the file stay with the original file only.
+            for it in list(arch):
+                if it is not mlo and it.get("type", "").endswith("CMloArchetypeDef"):
+                    arch.remove(it)
+            if root.find("name") is not None:
+                _set_text(root, "name", ytyp_name(p))
     else:
         root = ET.Element("CMapTypes")
         _el(root, "extensions")
@@ -351,18 +362,77 @@ def _rotate(x, y, deg):
 
 
 def ymap_name(p: Project) -> str:
-    return f"{p.name}_milo_"
+    """File name (without .ymap): an imported placement keeps its own name."""
+    return p.placement_name if p.placement_raw else f"{p.name}_milo_"
+
+
+def _world_box(p: Project):
+    """World-space extents of the rotated interior box."""
+    (bx1, by1, bz1), (bx2, by2, bz2) = p.bounds()
+    pts = [_rotate(x, y, p.heading) for x in (bx1, bx2) for y in (by1, by2)]
+    return (min(x for x, _ in pts) + p.pos_x, min(y for _, y in pts) + p.pos_y, bz1 + p.pos_z,
+            max(x for x, _ in pts) + p.pos_x, max(y for _, y in pts) + p.pos_y, bz2 + p.pos_z)
+
+
+def _patched_placement(p: Project) -> str:
+    """The imported placement ymap, with only what changed rewritten: the MLO
+    name for a copy, and the position, heading and default sets if edited."""
+    root = ET.fromstring(p.placement_raw)
+    ents = root.find("entities")
+    inst = ents[p.placement_orig["index"]]
+    orig, now = p.placement_orig, placement_values(p)
+    if p.is_copy:
+        _set_text(inst, "archetypeName", p.name)
+    if now["pos"] != orig["pos"]:
+        _set_vec(inst, "position", p.pos_x, p.pos_y, p.pos_z)
+    if now["heading"] != orig["heading"]:
+        # Turn the original about Z by the change, keeping any tilt. MLO
+        # instances store their rotation as-is (not inverted like entities).
+        rot = inst.find("rotation")
+        s = tuple(float(rot.get(k, 0)) for k in "xyzw") if rot is not None else (0, 0, 0, 1)
+        _set_vec(inst, "rotation", *_quat_mul(heading_quat(p.heading - orig["heading"]), s))
+    if now["pos"] != orig["pos"] or now["heading"] != orig["heading"]:
+        if len(ents) == 1:
+            ex1, ey1, ez1, ex2, ey2, ez2 = _world_box(p)
+            lod = _num_attr(inst, "lodDist", p.lod_dist)
+            _set_vec(root, "streamingExtentsMin", ex1 - lod, ey1 - lod, ez1 - lod)
+            _set_vec(root, "streamingExtentsMax", ex2 + lod, ey2 + lod, ez2 + lod)
+            _set_vec(root, "entitiesExtentsMin", ex1, ey1, ez1)
+            _set_vec(root, "entitiesExtentsMax", ex2, ey2, ez2)
+    if now["defaults"] != orig["defaults"]:
+        c = _child(inst, "defaultEntitySets")
+        for k in list(c):
+            c.remove(k)
+        c.text = None
+        for n in now["defaults"]:
+            _el(c, "Item", n)
+    ET.indent(root, "  ")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
+
+
+def writes_ymap(p: Project) -> bool:
+    """Whether a build writes a placement ymap. Not for an unedited import:
+    the original file (or the game) already places it, and a second would
+    place it twice. A copy replaces the original placement file instead."""
+    if not p.imported:
+        return True
+    if not p.placement_raw:
+        return False
+    orig = {k: v for k, v in p.placement_orig.items() if k != "index"}
+    return p.is_copy or placement_values(p) != orig
+
+
+def _num_attr(el, tag, default: float) -> float:
+    try:
+        return float(el.find(tag).get("value"))
+    except (AttributeError, TypeError, ValueError):
+        return float(default)
 
 
 def build_ymap(p: Project) -> str:
-    (bx1, by1, bz1), (bx2, by2, bz2) = p.bounds()
-    # World-space extents of the rotated interior box.
-    pts = [_rotate(x, y, p.heading) for x in (bx1, bx2) for y in (by1, by2)]
-    ex1 = min(x for x, _ in pts) + p.pos_x
-    ex2 = max(x for x, _ in pts) + p.pos_x
-    ey1 = min(y for _, y in pts) + p.pos_y
-    ey2 = max(y for _, y in pts) + p.pos_y
-    ez1, ez2 = bz1 + p.pos_z, bz2 + p.pos_z
+    if p.placement_raw:
+        return _patched_placement(p)
+    ex1, ey1, ez1, ex2, ey2, ez2 = _world_box(p)
     lod = p.lod_dist
 
     # MLO instances store a non-inverted rotation (unlike normal entities).

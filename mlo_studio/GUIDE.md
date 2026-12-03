@@ -56,7 +56,11 @@ GTA formats: .ydr (models), .ybn (collision) and .ytd (textures).
 
 CodeWalker - a free GTA V map viewer and editor. You use it to pick the world
 position, to convert XML into game files and to look at your finished
-interior.
+interior. MLO Studio needs it. If it isn't found, the setup check (also in
+Tools > Setup check...) tells you how to get it: download the newest
+CodeWalker 3.0 zip from the #releases channel of CodeWalker's Discord, then
+press "Install from the zip..." and MLO Studio puts it in the right place.
+Open CodeWalker once afterwards and choose your GTA V folder.
 
 OpenIV (optional) - browses the game's files. It's handy for finding existing
 prop names to use as entities.
@@ -253,6 +257,34 @@ original file would lose your first edit.
 The build writes the .ytyp with its original file name, so it replaces the
 original when your resource is loaded. It doesn't write a placement .ymap,
 because the original one already places the interior.
+
+### D. Change one location only (make a copy)
+
+Rockstar often uses one interior in many places. For example, the same 24/7
+store interior (v_shop_247) is used at 9 locations, so editing it changes all
+of them. To change just one store, make a copy:
+
+1. Import the interior's .ytyp as in A and B.
+2. Find the placement file for your location. It's a .ymap whose name ends in
+   _milo_ and contains the interior's name. In RPF Explorer, search for the
+   interior name, for example v_shop_247. The Vinewood 24/7's file is
+   hw1_02_interior_v_shop_247_milo_.ymap. Export it as XML.
+3. In MLO Studio, use File > Make a copy for this location... and give the
+   copy a new name, such as v_shop_247_vinewood. When it asks, import the
+   placement .ymap.xml from step 2.
+4. Edit the copy and build as usual.
+
+The build writes two files:
+
+- the copy's .ytyp, under its new name. Rockstar's original file isn't
+  touched, so the other locations stay as they were;
+- the placement .ymap, under the same name as the original placement file,
+  so it replaces it. The only change is that it now places your copy.
+
+Check in game that only your copy shows at that location. Rockstar sometimes
+has more than one copy of a placement file (for example a hei_ version from
+a DLC), and the other one would still place the original there. This hasn't
+been tested in game yet.
 
 ## Troubleshooting
 

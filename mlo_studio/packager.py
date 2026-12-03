@@ -6,7 +6,7 @@ import shutil
 
 from . import cwconvert
 from .model import Project
-from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
+from .xmlgen import build_ytyp, build_ymap, writes_ymap, ymap_name, ytyp_name
 
 CONVERTED_PREFIX = "converted to binary with CodeWalker"
 STREAM_EXTS = {".ydr", ".ybn", ".ytd", ".ydd", ".yft", ".ycd", ".ytyp", ".ymap"}
@@ -47,7 +47,24 @@ NOT write a placement .ymap: the original one (or, for Rockstar interiors,
 the game) already places it. A second one would place it twice.
 """
 
-NEXT_STEPS = """NEXT STEPS - turning this into a working interior
+COPY_NOTE = """
+This interior is a copy of '{orig}' under its own name, '{name}', in its own
+file ({ytyp}.ytyp). Everywhere else that uses '{orig}' stays as it was.
+{placement}"""
+
+COPY_PLACED = """{ymap}.ymap has the same file name as the original placement file, so it
+replaces it: this location now shows the copy instead of the original.
+Check in game that the original doesn't still appear here. Rockstar sometimes
+has more than one copy of a placement file (for example a hei_ version from
+a DLC), and the other one would still place the original.
+"""
+
+COPY_UNPLACED = """No placement .ymap was written, so the copy isn't placed anywhere yet.
+Import the original's placement file (File > Import placement from
+CodeWalker) and build again.
+"""
+
+NEXT_STEPS ="""NEXT STEPS - turning this into a working interior
 ===================================================
 
 {convert}
@@ -85,7 +102,7 @@ def build_resource(p: Project, out_dir: str,
     log.append("wrote fxmanifest.lua")
 
     outputs = [(f"{ytyp_name(p)}.ytyp", build_ytyp(p))]
-    if not p.imported:
+    if writes_ymap(p):
         outputs.append((f"{ymap_name(p)}.ymap", build_ymap(p)))
     xml_paths = []
     for fn, text in outputs:
@@ -93,7 +110,10 @@ def build_resource(p: Project, out_dir: str,
         with open(xml_paths[-1], "w", encoding="utf-8") as fh:
             fh.write(text)
     log.append("wrote " + " and ".join(f"xml_source/{fn}.xml" for fn, _ in outputs))
-    if p.imported:
+    if p.is_copy and not p.placement_raw:
+        log.append("WARNING: no placement .ymap written, so the copy isn't placed anywhere. "
+                   "Import the original's placement (File menu) and build again.")
+    elif p.imported and not writes_ymap(p):
         log.append("no placement .ymap written: the original one already places this "
                    "interior (see NEXT_STEPS.txt)")
 
@@ -136,7 +156,12 @@ def build_resource(p: Project, out_dir: str,
     else:
         convert = CONVERT_MANUAL.format(files="\n".join(
             f"      xml_source/{fn}.xml -> save as stream/{fn}" for fn, _ in outputs))
-    if p.imported:
+    if p.is_copy:
+        placement = (COPY_PLACED.format(ymap=ymap_name(p)) if p.placement_raw
+                     else COPY_UNPLACED)
+        convert += "\n" + COPY_NOTE.format(orig=p.mlo_orig.get("name"), name=p.name,
+                                           ytyp=ytyp_name(p), placement=placement)
+    elif p.imported and not writes_ymap(p):
         convert += "\n" + IMPORTED_NOTE
     with open(os.path.join(root, "NEXT_STEPS.txt"), "w", encoding="utf-8") as fh:
         fh.write(NEXT_STEPS.format(convert=convert, name=p.name, res=p.resource_name))

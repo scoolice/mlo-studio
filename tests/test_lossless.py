@@ -16,9 +16,10 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mlo_studio import cwconvert  # noqa: E402
-from mlo_studio.cwbridge import import_ytyp, read_mlo_names  # noqa: E402
+from mlo_studio.cwbridge import apply_ymap_placement, import_ytyp, read_mlo_names  # noqa: E402
 from mlo_studio.model import Project, Room, Entity, UNLISTED  # noqa: E402
-from mlo_studio.xmlgen import build_ytyp  # noqa: E402
+from mlo_studio.packager import build_resource  # noqa: E402
+from mlo_studio.xmlgen import build_ytyp, build_ymap, writes_ymap, ymap_name, ytyp_name  # noqa: E402
 from mlo_studio.validate import validate_project, ERROR  # noqa: E402
 
 FIXTURE = """<?xml version="1.0" encoding="UTF-8"?>
@@ -465,9 +466,171 @@ class Lossless(FixtureCase):
         m = mlo(out, "my_shop")
         self.assertEqual(m.findtext("assetName"), "my_shop")
         self.assertEqual(m.findtext("physicsDictionary"), "hash_08EFAAB9")
+        # A renamed MLO is a copy: the other interior stays in the original file only.
         names = [i.findtext("name") for i in out.findall("archetypes/Item")]
-        self.assertEqual(names, ["shop_prop_a", "my_shop", "shop_prop_b", "second_mlo"])
+        self.assertEqual(names, ["shop_prop_a", "my_shop", "shop_prop_b"])
         self.assertEqual(out.findtext("dependencies/Item"), "some_dependency")
+
+
+PLACEMENT = """<?xml version="1.0" encoding="UTF-8"?>
+<CMapData>
+ <name>hw1_02_interior_v_int_test_milo_</name>
+ <parent>hw1_02_strm_0</parent>
+ <flags value="0" />
+ <contentFlags value="9" />
+ <streamingExtentsMin x="70.5" y="-80.25" z="-280" />
+ <streamingExtentsMax x="690.5" y="530.25" z="340" />
+ <entitiesExtentsMin x="370.5" y="219.75" z="20" />
+ <entitiesExtentsMax x="390.5" y="230.25" z="40" />
+ <entities>
+  <Item type="CMloInstanceDef">
+   <archetypeName>hash_08EFAAB9</archetypeName>
+   <flags value="1572865" />
+   <guid value="3197612817" />
+   <position x="376.1398" y="329.2645" z="102.5663" />
+   <rotation x="0" y="0" z="-0.1229" w="0.9924" />
+   <scaleXY value="1" />
+   <scaleZ value="1" />
+   <parentIndex value="-1" />
+   <lodDist value="300" />
+   <childLodDist value="0" />
+   <lodLevel>LODTYPES_DEPTH_HD</lodLevel>
+   <numChildren value="0" />
+   <priorityLevel>PRI_REQUIRED</priorityLevel>
+   <extensions />
+   <ambientOcclusionMultiplier value="255" />
+   <artificialAmbientOcclusion value="255" />
+   <tintValue value="0" />
+   <groupId value="0" />
+   <floorId value="0" />
+   <defaultEntitySets />
+   <numExitPortals value="1" />
+   <MLOInstflags value="2" />
+  </Item>
+ </entities>
+ <containerLods />
+ <boxOccluders />
+ <occludeModels />
+ <physicsDictionaries />
+ <instancedData>
+  <ImapLink />
+  <PropInstanceList />
+  <GrassInstanceList />
+ </instancedData>
+ <timeCycleModifiers />
+ <carGenerators />
+ <block>
+  <version value="0" />
+  <flags value="0" />
+  <name>hw1_02_interior_v_int_test_milo_</name>
+  <exportedBy>rockstar</exportedBy>
+  <owner />
+  <time>01 March 2013 10:00</time>
+ </block>
+</CMapData>
+"""
+
+
+class Placement(FixtureCase):
+    """A copy of an imported MLO gets its own .ytyp, and the original placement
+    ymap (same file name, so it replaces the original) is pointed at the copy."""
+
+    def setUp(self):
+        super().setUp()
+        self.ypath = os.path.join(self.tmp.name, "hw1_02_interior_v_int_test_milo_.ymap.xml")
+        with open(self.ypath, "w", encoding="utf-8") as fh:
+            fh.write(PLACEMENT)
+        self.yorig = ET.fromstring(PLACEMENT)
+        self.assertEqual(apply_ymap_placement(self.p, self.ypath), [])
+
+    def ymap(self, p=None):
+        return ET.fromstring(build_ymap(p or self.p))
+
+    def inst(self, root):
+        return root.find("entities/Item")
+
+    def test_unedited(self):
+        self.assertEqual(canon(self.ymap()), canon(self.yorig))
+        self.assertEqual(ymap_name(self.p), "hw1_02_interior_v_int_test_milo_")
+        self.assertFalse(writes_ymap(self.p))
+        self.assertFalse(self.p.is_copy)
+
+    def test_placement_lod_does_not_edit_ytyp(self):
+        self.assertEqual(self.p.lod_dist, 121.0)
+        self.assertEqual(canon(self.export()), canon(self.orig))
+
+    def test_copy(self):
+        self.p.name = "v_int_test_vinewood"
+        self.assertTrue(self.p.is_copy)
+        self.assertEqual(ytyp_name(self.p), "v_int_test_vinewood")
+        out = self.export()
+        self.assertEqual(out.findtext("name"), "v_int_test_vinewood")
+        names = [i.findtext("name") for i in out.findall("archetypes/Item")]
+        self.assertEqual(names, ["shop_prop_a", "v_int_test_vinewood", "shop_prop_b"])
+        # Only the MLO name changes in the placement file.
+        y = self.ymap()
+        self.assertEqual(self.inst(y).findtext("archetypeName"), "v_int_test_vinewood")
+        self.inst(y).find("archetypeName").text = "hash_08EFAAB9"
+        self.assertEqual(canon(y), canon(self.yorig))
+        self.assertTrue(writes_ymap(self.p))
+
+    def test_rename_case_only_is_not_a_copy(self):
+        self.p.name = "HASH_08efaab9"
+        self.assertFalse(self.p.is_copy)
+
+    def test_move(self):
+        self.p.pos_x += 10.0
+        y = self.ymap()
+        self.assertEqual(self.inst(y).find("position").get("x"), f"{386.1398:.6f}")
+        self.assertNotEqual(canon(y.find("entitiesExtentsMin")),
+                            canon(self.yorig.find("entitiesExtentsMin")))
+        for tag in ("rotation", "guid", "lodDist", "lodLevel", "MLOInstflags"):
+            self.assertEqual(canon(self.inst(y).find(tag)), canon(self.inst(self.yorig).find(tag)))
+        self.assertTrue(writes_ymap(self.p))
+
+    def test_turn_reads_back(self):
+        self.p.heading += 90.0
+        q = [float(self.inst(self.ymap()).find("rotation").get(k)) for k in "xyzw"]
+        h = math.degrees(2 * math.atan2(q[2], q[3]))
+        d = (h - self.p.heading) % 360
+        self.assertLess(min(d, 360 - d), 1e-3)
+
+    def test_default_sets(self):
+        self.p.entity_sets[0].default_on = True
+        self.assertEqual([i.text for i in self.inst(self.ymap()).findall("defaultEntitySets/Item")],
+                         ["hash_91BC1438"])
+
+    def test_saved_project_keeps_placement(self):
+        path = os.path.join(self.tmp.name, "x.mlo.json")
+        self.p.save(path)
+        p2 = Project.load(path)
+        self.assertEqual(canon(self.ymap(p2)), canon(self.yorig))
+        self.assertFalse(writes_ymap(p2))
+
+    def test_build_copy(self):
+        self.p.name = self.p.resource_name = "v_int_test_vinewood"
+        root, log = build_resource(self.p, self.tmp.name)
+        xml_dir = os.path.join(root, "xml_source")
+        self.assertEqual(sorted(os.listdir(xml_dir)),
+                         ["hw1_02_interior_v_int_test_milo_.ymap.xml",
+                          "v_int_test_vinewood.ytyp.xml"])
+        with open(os.path.join(root, "NEXT_STEPS.txt"), encoding="utf-8") as fh:
+            self.assertIn("copy of 'hash_08EFAAB9'", fh.read())
+
+    def test_placement_imported_after_copying(self):
+        p, _ = import_ytyp(self.path)
+        p.name = "v_int_test_vinewood"
+        self.assertEqual(apply_ymap_placement(p, self.ypath), [])
+        self.assertEqual(self.inst(self.ymap(p)).findtext("archetypeName"), "v_int_test_vinewood")
+
+    def test_copy_without_placement_warns(self):
+        p, _ = import_ytyp(self.path)
+        p.name = p.resource_name = "v_int_test_vinewood"
+        self.assertTrue(any("isn't placed anywhere" in i.message for i in validate_project(p)))
+        root, log = build_resource(p, self.tmp.name)
+        self.assertEqual(os.listdir(os.path.join(root, "xml_source")),
+                         ["v_int_test_vinewood.ytyp.xml"])
+        self.assertTrue(any(l.startswith("WARNING: no placement") for l in log))
 
 
 class RoomsFromWalls(unittest.TestCase):

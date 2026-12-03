@@ -4,14 +4,15 @@ from __future__ import annotations
 import math
 import os
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+import webbrowser
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, UNLISTED, example_project
 from .canvas import PlanCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
-from . import cwconvert
-from .validate import validate_project, scan_resource, ERROR, WARN, INFO
+from . import cwconvert, setup_check
+from .validate import validate_project, scan_resource, ERROR, WARN, INFO, NAME_RE
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
 
 APP_NAME = "MLO Studio"
@@ -310,6 +311,7 @@ class App(tk.Tk):
 
         if path:
             self.open_path(path)
+            self.after(50, self._startup_check)
         else:
             self.after(50, self._first_run)
 
@@ -324,6 +326,7 @@ class App(tk.Tk):
         fm.add_command(label="Import MLO from CodeWalker (.ytyp.xml)...", command=self.import_cw)
         fm.add_command(label="Import placement from CodeWalker (.ymap.xml)...",
                        command=self.import_cw_placement)
+        fm.add_command(label="Make a copy for this location...", command=self.make_copy)
         fm.add_separator()
         fm.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
         fm.add_command(label="Save as...", command=self.save_as)
@@ -359,6 +362,7 @@ class App(tk.Tk):
         tm.add_checkbutton(label="Convert XML with CodeWalker when building",
                            variable=self.auto_convert_var, command=self._auto_convert_changed)
         tm.add_command(label="Set CodeWalker folder...", command=self.set_codewalker_folder)
+        tm.add_command(label="Setup check...", command=self.show_setup_check)
         tm.add_separator()
         tm.add_command(label="Show project problems", command=lambda: self.tabs.select(self.problems_tab))
         tm.add_command(label="Fit view", accelerator="F", command=lambda: self.canvas.fit_view())
@@ -603,7 +607,18 @@ class App(tk.Tk):
         self._update_title()
         self.after(30, self.canvas.fit_view)
 
+    def show_setup_check(self):
+        self.wait_window(SetupDialog(self))
+
+    def _startup_check(self):
+        """Show the setup check when something required is missing."""
+        if not self.settings.get("setup_check_on_start", True):
+            return
+        if not all(c.ok for c in setup_check.run_checks(self.settings) if c.required):
+            self.show_setup_check()
+
     def _first_run(self):
+        self._startup_check()
         if messagebox.askyesno(APP_NAME, "Welcome to MLO Studio!\n\nOpen the example "
                                "project (a small two-room shop) to see how an MLO "
                                "fits together?\n\nYou can open the beginner guide any "
@@ -974,6 +989,38 @@ class App(tk.Tk):
         if warns:
             messagebox.showwarning(APP_NAME, "\n".join(f"• {w}" for w in warns[:12]))
 
+    def make_copy(self):
+        p = self.project
+        if not p.imported:
+            messagebox.showinfo(APP_NAME, "This is for interiors you imported (File > Import "
+                                "MLO from CodeWalker). Your own interiors are already yours.")
+            return
+        orig = p.mlo_orig.get("name", "")
+        name = simpledialog.askstring(
+            APP_NAME,
+            f"Rockstar often uses one interior in several places: editing '{orig}' "
+            "changes all of them.\n\nA copy gets its own name and its own .ytyp file, and "
+            "replaces the original only where this placement puts it. The original file "
+            "isn't changed.\n\nName for the copy (a-z, 0-9 and _):",
+            initialvalue=p.name if p.is_copy else f"{orig.lower()}_copy", parent=self)
+        if name is None:
+            return
+        name = name.strip().lower()
+        if not NAME_RE.match(name) or name == orig.lower():
+            messagebox.showerror(APP_NAME, "Use a new name made of a-z, 0-9 and _ only.")
+            return
+        p.name = p.resource_name = name
+        self.props.obj = "unset"
+        self.select(None)
+        self.changed()
+        if not p.placement_raw and messagebox.askyesno(
+                APP_NAME, "The copy needs the original's placement file (.ymap.xml), so the "
+                          "build can point it at the copy instead of the original.\n\n"
+                          "Import it now?"):
+            self.import_cw_placement()
+        self.set_status(f"'{name}' is a copy of '{orig}'. Building writes {ytyp_name(p)}.ytyp"
+                        + (f" and {ymap_name(p)}.ymap." if p.placement_raw else "."))
+
     # ------------------------------------------------------------ help
     def _text_window(self, title, text):
         win = tk.Toplevel(self)
@@ -1067,6 +1114,116 @@ class CoordDialog(tk.Toplevel):
         d = cls(parent, title, text, fields or [("World X", ""), ("World Y", "")])
         parent.wait_window(d)
         return d.result
+
+
+class SetupDialog(tk.Toplevel):
+    """What MLO Studio needs on this PC, with buttons to fix what's missing."""
+
+    MARKS = {True: ("✔", "#1a7f37"), False: ("✖", "#c62828"), None: ("!", "#9a6700")}
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.title("Setup check")
+        self.transient(app)
+        self.resizable(False, False)
+        ttk.Label(self, text="What MLO Studio needs on this PC",
+                  font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=14, pady=(12, 4))
+        self.rows = ttk.Frame(self)
+        self.rows.pack(fill="x", padx=14)
+        self.actions = ttk.Frame(self)
+        self.actions.pack(fill="x", padx=14, pady=(8, 0))
+        bottom = ttk.Frame(self)
+        bottom.pack(fill="x", padx=14, pady=12)
+        self.on_start = tk.BooleanVar(value=app.settings.get("setup_check_on_start", True))
+        ttk.Checkbutton(bottom, text="Check when MLO Studio starts", variable=self.on_start,
+                        command=self._on_start_changed).pack(side="left")
+        ttk.Button(bottom, text="Close", command=self.destroy).pack(side="right")
+        self.refresh()
+        self.grab_set()
+
+    def refresh(self):
+        for w in list(self.rows.children.values()) + list(self.actions.children.values()):
+            w.destroy()
+        checks = setup_check.run_checks(self.app.settings)
+        for r, c in enumerate(checks):
+            mark, colour = self.MARKS[c.ok if c.ok or c.required else None]
+            tk.Label(self.rows, text=mark, fg=colour, font=("Segoe UI", 12, "bold")).grid(
+                row=r, column=0, sticky="nw", padx=(0, 8))
+            ttk.Label(self.rows, text=c.name, font=("Segoe UI", 10, "bold")).grid(
+                row=r, column=1, sticky="nw", padx=(0, 12))
+            ttk.Label(self.rows, text=c.detail, wraplength=420).grid(
+                row=r, column=2, sticky="nw", pady=2)
+        by_name = {c.name: c for c in checks}
+        if not by_name["CodeWalker"].ok:
+            ttk.Label(self.actions, wraplength=560, text=(
+                "Get CodeWalker: join CodeWalker's Discord, open the #releases channel and "
+                "download the newest CodeWalker 3.0 zip (dev48 is the one tested). Then "
+                "install it here. Don't unzip it yourself.")).pack(anchor="w", pady=(0, 6))
+            row = ttk.Frame(self.actions)
+            row.pack(anchor="w")
+            ttk.Button(row, text="1. Open CodeWalker's Discord",
+                       command=lambda: webbrowser.open(setup_check.CODEWALKER_DISCORD)).pack(
+                side="left", padx=(0, 6))
+            ttk.Button(row, text="2. Install from the zip...",
+                       command=self.install_zip).pack(side="left", padx=(0, 6))
+            ttk.Button(row, text="I already have it...",
+                       command=self.pick_folder).pack(side="left")
+        elif not by_name["GTA V (Legacy)"].ok or "pick this folder" in by_name["GTA V (Legacy)"].detail:
+            ttk.Label(self.actions, wraplength=560, text=(
+                "Open CodeWalker once and choose your GTA V folder when it asks. "
+                "Then press Check again.")).pack(anchor="w", pady=(0, 6))
+            row = ttk.Frame(self.actions)
+            row.pack(anchor="w")
+            ttk.Button(row, text="Open CodeWalker", command=self.open_codewalker).pack(
+                side="left", padx=(0, 6))
+            ttk.Button(row, text="Check again", command=self.refresh).pack(side="left")
+
+    def install_zip(self):
+        path = filedialog.askopenfilename(parent=self, title="The CodeWalker zip you downloaded",
+                                          filetypes=[("Zip files", "*.zip")])
+        if not path:
+            return
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            folder = setup_check.install_codewalker_zip(path)
+        except setup_check.InstallError as ex:
+            messagebox.showerror(APP_NAME, str(ex), parent=self)
+            return
+        finally:
+            self.config(cursor="")
+        self._use(folder)
+        messagebox.showinfo(APP_NAME, f"CodeWalker is installed in\n{folder}", parent=self)
+
+    def pick_folder(self):
+        folder = filedialog.askdirectory(parent=self, title="Your CodeWalker folder "
+                                                            "(the one with CodeWalker.exe)")
+        if not folder:
+            return
+        if not cwconvert.is_codewalker_folder(folder):
+            messagebox.showerror(APP_NAME, f"{cwconvert.DLL} isn't in that folder.\n\n"
+                                           "Pick the folder where CodeWalker.exe is.", parent=self)
+            return
+        self._use(os.path.normpath(folder))
+
+    def _use(self, folder):
+        self.app.settings["codewalker_folder"] = folder
+        self.app.settings["auto_convert"] = True
+        self.app.auto_convert_var.set(True)
+        self.app._save_settings()
+        self.refresh()
+
+    def open_codewalker(self):
+        folder = setup_check.find_codewalker(self.app.settings)
+        try:
+            os.startfile(os.path.join(folder, "CodeWalker.exe"))
+        except (OSError, TypeError, AttributeError) as ex:
+            messagebox.showerror(APP_NAME, f"Couldn't open CodeWalker:\n{ex}", parent=self)
+
+    def _on_start_changed(self):
+        self.app.settings["setup_check_on_start"] = self.on_start.get()
+        self.app._save_settings()
 
 
 class ChoiceDialog(tk.Toplevel):

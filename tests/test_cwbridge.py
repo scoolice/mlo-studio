@@ -108,7 +108,7 @@ class Ymap(Base):
     def test_name_mismatch_single_instance(self):
         src = example_project()
         p, _ = import_ytyp(self.write("a.ytyp.xml", build_ytyp(src)))
-        p.name = "other"
+        src.name = "other"
         w = apply_ymap_placement(p, self.write("a.ymap.xml", build_ymap(src)))
         self.assertTrue(w)
         self.assertEqual(p.pos_x, 200.0)

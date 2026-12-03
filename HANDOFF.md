@@ -47,9 +47,9 @@ SwisserAI's builder. Don't remove builder features.
 | Need | For | Notes |
 |---|---|---|
 | Python 3.10+ with tkinter | the app and tests | main PC has 3.14, laptop had 3.15 |
-| CodeWalker 3.0 (dev48 tested) | conversion, add-on, tools | unzip anywhere; open it once and pick the GTA V folder |
+| CodeWalker 3.0 (dev48 tested) | conversion, add-on, tools | the zip is only on CodeWalker's Discord (#releases): GitHub has no releases or CI builds, and gta5-mods.com only has dev46. Install it with the app's setup check ("Install from the zip...", `setup_check.py`), which unzips it to `..\<zip name>`. Never bundle or commit it (no licence). Open it once and pick the GTA V folder. |
 | GTA V (legal copy) | tools that read game files, the vanilla gate, the add-on's 3D view | the laptop may not have it; see "Without GTA V" |
-| .NET SDK 8+ and the .NET Framework 4.8 targeting pack | building the add-on | the targeting pack comes with Visual Studio's ".NET desktop" workload, or the "Developer Pack" download. Main PC has SDK 8.0 and 10.0 plus VS 2022/18 Community. |
+| .NET SDK 8+ | building the add-on | `winget install Microsoft.DotNet.SDK.8`. No separate 4.8 Developer Pack is needed: the SDK gets the net48 reference assemblies from NuGet (checked on the laptop Dec 3). Main PC has SDK 8.0 and 10.0 plus VS 2022/18 Community. |
 | Windows PowerShell 5.1 | conversion and tools | built into Windows |
 
 How each machine finds things (nothing is hard-coded):
@@ -76,7 +76,19 @@ Files that don't travel through git (copy them by hand, or regenerate):
   `tools/dumpvanilla.ps1 -Out <dir>`, then set `MLO_STUDIO_VANILLA_DIR=<dir>\ytyp`.
 - `build/` (gitignored): built resources.
 
-Without GTA V (likely the laptop): the app, the 2D editor, import/export from
+Laptop status (Dec 3): Python 3.15 and .NET SDK 8 installed. GTA V **Legacy**
+(not Enhanced: FiveM and CodeWalker dev48 need Legacy) is downloading through
+Steam to `C:\Program Files (x86)\Steam\steamapps\common\Grand Theft Auto V`.
+CodeWalker still needs installing from the Discord zip (setup check).
+
+**Setup check** (`setup_check.py`, `app.SetupDialog`): it opens at launch when
+something required (Python, CodeWalker) is missing, and any time from
+Tools > Setup check.... It also shows GTA V and the .NET SDK as optional.
+Building CodeWalker from its GitHub source was considered, because the source
+includes the compiled shaders, but it wasn't adopted: that's an unreleased
+build, and running its build was blocked here.
+
+Without GTA V: the app, the 2D editor, import/export from
 XML files and most tests work. CodeWalker can still convert XML to binary.
 The tools in `tools/`, the vanilla gate and the add-on's world view need the
 game.
@@ -85,7 +97,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 81 tests
+python -m unittest discover -s tests -v        # 104 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -149,14 +161,24 @@ Built and working:
    `MloInstanceData` for how CodeWalker rebuilds an instance after edits.
 3. **Selection sync both ways**: click in CodeWalker and the item is selected
    in MLO Studio, and the reverse.
-4. **Separate copy per location** (the owner's 24/7 goal):
-   - give the copy a new MLO name and a new `.ytyp` file name;
-   - write a replacement placement ymap with the same file name as the
-     vanilla one, pointing at the copy.
+4. **Separate copy per location** (the owner's 24/7 goal): **built Dec 3,
+   not tested in game.** File > Make a copy for this location... renames the
+   imported MLO. `Project.is_copy` (imported and the name differs, ignoring
+   case) makes the build write `<new name>.ytyp`, without the file's other
+   MLOs, and with its plain archetypes kept. `apply_ymap_placement` now keeps
+   the whole placement ymap for imports (`placement_raw/_name/_orig`).
+   `build_ymap` patches it losslessly: only the archetype name for a copy,
+   plus position, heading or default sets if edited. `writes_ymap` decides
+   whether a build writes it. Importing a placement no longer copies the
+   instance's lodDist into an imported MLO, which used to edit the `.ytyp`
+   silently.
    - Open question: the game has several copies of each 24/7 placement ymap
      (the base one in `x64j.rpf`, a `hei_` copy in mpheist, and patchday
      copies). Which one FiveM actually loads must be tested in game, or the
      store could appear twice.
+   - Open question: the copy's `.ytyp` repeats the original's plain
+     archetypes (`v_66_*`), which are then defined twice. That's kept on
+     purpose so the copy can't miss them. Check in game that it's harmless.
 5. The back door itself needs the wall and collision cut in Blender (Sollumz),
    plus the building's exterior model. MLO Studio can add the portal and the
    door prop. Guide the owner through the Blender part.
@@ -209,7 +231,8 @@ and an edit rewrites only what changed.
   the source and the export into identical bytes. Keep it green.
 
 Not done: opening binary files directly; editing horizontal portals, tilt,
-extensions and timecycle modifiers in the UI; a lossless ymap round trip.
+extensions and timecycle modifiers in the UI. (A lossless ymap round trip now
+exists for placement ymaps of imported MLOs.)
 
 ## Verified facts about the formats (Dec 3 2026, CodeWalker + game data)
 
@@ -239,6 +262,7 @@ mlo_studio/
   xmlgen.py                 build_ytyp / build_ymap (lossless patching of raw XML)
   cwbridge.py               import_ytyp (+ _rooms_from_walls), apply_ymap_placement, parse_coords
   cwconvert.py              XML -> binary via CodeWalker.Core; per-user settings
+  setup_check.py            launch requirements check; installs CodeWalker from its zip
   packager.py               build_resource (FiveM resource folder)
   validate.py               validate_project, scan_resource
   canvas.py                 PlanCanvas (2D editor)
@@ -246,7 +270,7 @@ mlo_studio/
   GUIDE.md                  beginner guide (F1); has "Editing an interior that already exists"
 codewalker_addon/           C# net48 add-on that drives the user's CodeWalker
 tools/                      PowerShell + Python helpers for game files (cwenv.ps1 is shared)
-tests/                      test_core, test_cwbridge, test_cwconvert, test_lossless, test_ui
+tests/                      test_core, test_cwbridge, test_cwconvert, test_lossless, test_setup_check, test_ui
 ```
 
 ## Conventions and gotchas

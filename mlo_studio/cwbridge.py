@@ -362,8 +362,8 @@ def apply_ymap_placement(project: Project, path: str) -> list[str]:
     root = ET.parse(path).getroot()
     insts = [it for it in _items(root, "entities") if it.get("type", "").endswith("CMloInstanceDef")]
     warnings: list[str] = []
-    inst = next((i for i in insts
-                 if _text(i, "archetypeName").lower() == project.name.lower()), None)
+    names = {project.name.lower(), project.mlo_orig.get("name", project.name).lower()}
+    inst = next((i for i in insts if _text(i, "archetypeName").lower() in names), None)
     if inst is None:
         if len(insts) == 1:
             inst = insts[0]
@@ -377,9 +377,11 @@ def apply_ymap_placement(project: Project, path: str) -> list[str]:
     qx, qy, qz, qw = _vec(inst, "rotation", 4)
     project.heading = _norm_heading(math.degrees(2 * math.atan2(qz, qw)))
     if abs(qx) > 1e-3 or abs(qy) > 1e-3:
-        warnings.append("The interior is tilted in the ymap; only its heading was kept.")
+        warnings.append("The interior is tilted in the ymap. The tilt is kept, but MLO "
+                        "Studio only edits the heading.")
     lod = _num(inst, "lodDist", 0.0)
-    if lod > 0:
+    if lod > 0 and not project.imported:
+        # An imported MLO keeps its own lodDist, or exporting would change the .ytyp.
         project.lod_dist = lod
     defaults = {(i.text or "").strip().lower() for i in _items(inst, "defaultEntitySets")}
     for s in project.entity_sets:
@@ -387,7 +389,23 @@ def apply_ymap_placement(project: Project, path: str) -> list[str]:
     missing = defaults - {s.name.lower() for s in project.entity_sets}
     if missing:
         warnings.append("Default entity sets not in the project: " + ", ".join(sorted(missing)))
+
+    if project.imported:
+        # Kept whole, so a copy of this MLO can replace this file (see xmlgen.build_ymap).
+        base = os.path.basename(path)
+        for ext in (".xml", ".ymap"):
+            if base.lower().endswith(ext):
+                base = base[:-len(ext)]
+        project.placement_name = base
+        project.placement_raw = raw_xml(root)
+        project.placement_orig = {"index": list(_child(root, "entities")).index(inst),
+                                  **placement_values(project)}
     return warnings
+
+
+def placement_values(p: Project) -> dict:
+    return {"pos": [p.pos_x, p.pos_y, p.pos_z], "heading": p.heading,
+            "defaults": sorted(s.name for s in p.entity_sets if s.default_on)}
 
 
 def parse_coords(text: str):
