@@ -51,15 +51,13 @@ class RoundTrip(Base):
     def test_portals(self):
         self.assertEqual(len(self.p.portals), len(self.src.portals))
         for a, b in zip(self.p.portals, self.src.portals):
-            for ca, cb in zip(a.corners(), b.corners()):
+            for ca, cb in zip(self.p.portal_corners(a), self.src.portal_corners(b)):
                 for va, vb in zip(ca, cb):
                     self.assertAlmostEqual(va, vb, places=5)
             self.assertEqual(self.p.room_label(a.room_from), self.src.room_label(b.room_from))
             self.assertEqual(self.p.room_label(a.room_to), self.src.room_label(b.room_to))
-        # unflipped portals come back unflipped with the same endpoints
-        a, b = self.p.portals[0], self.src.portals[0]
-        self.assertFalse(a.flip)
-        self.assertEqual((a.x1, a.y1, a.x2, a.y2), (b.x1, b.y1, b.x2, b.y2))
+            self.assertEqual(a.flip, b.flip)
+            self.assertEqual({(a.x1, a.y1), (a.x2, a.y2)}, {(b.x1, b.y1), (b.x2, b.y2)})
 
     def test_entities(self):
         src = sorted(self.src.entities, key=lambda e: e.archetype)
@@ -178,6 +176,30 @@ class HandWritten(Base):
         self.assertEqual((bare.x, bare.y, bare.z, bare.heading), (0, 0, 0, 0))
         self.assertEqual(p.rooms[0].timecycle, "")
         self.assertTrue(any("tilted" in x for x in w))
+
+    def test_codewalker_text_corners(self):
+        # Exactly what CodeWalker 3.0 writes when exporting a binary ytyp to XML.
+        xml = HAND_XML.replace(
+            '<Item x="1" y="0" z="2"/><Item x="2" y="0" z="2"/>\n'
+            '      <Item x="2" y="0" z="0"/><Item x="1" y="0" z="0"/>',
+            "<Item>1, 0, 2, 0</Item><Item>2, 0, 2, 0</Item>"
+            "<Item>2, 0, 0, 0</Item><Item>1, 0, 0, 0</Item>")
+        self.assertNotEqual(xml, HAND_XML)
+        p, _ = import_ytyp(self.write("cw.ytyp.xml", xml))
+        pt = p.portals[0]
+        self.assertEqual((pt.x1, pt.y1, pt.x2, pt.y2, pt.z1, pt.z2), (1, 0, 2, 0, 0, 2))
+
+    def test_horizontal_portal_warns(self):
+        # A stairwell opening in a ceiling at z=3: all corners share one height.
+        xml = HAND_XML.replace(
+            '<Item x="1" y="0" z="2"/><Item x="2" y="0" z="2"/>\n'
+            '      <Item x="2" y="0" z="0"/><Item x="1" y="0" z="0"/>',
+            "<Item>1, 1, 3, 0</Item><Item>2, 1, 3, 0</Item>"
+            "<Item>2, 2, 3, 0</Item><Item>1, 2, 3, 0</Item>")
+        _, w = import_ytyp(self.write("flat.ytyp.xml", xml))
+        self.assertTrue(any("1 portal(s) are horizontal" in x for x in w), w)
+        _, w = import_ytyp(self.path)
+        self.assertFalse(any("horizontal" in x for x in w), w)
 
     def test_select_by_name(self):
         p, _ = import_ytyp(self.path, "SECOND_MLO")

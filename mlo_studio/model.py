@@ -78,23 +78,29 @@ class Portal:
     room_from: str = LIMBO   # room id, "" = outside/limbo
     room_to: str = LIMBO
     flags: int = 0
-    flip: bool = False       # reverse corner winding
+    flip: bool = False       # reverse the automatic facing (see Project.portal_corners)
     id: str = field(default_factory=new_id)
 
     @property
     def length(self) -> float:
         return math.hypot(self.x2 - self.x1, self.y2 - self.y1)
 
-    def corners(self):
-        """Four corners of the portal quad in MLO space."""
-        c = [(self.x1, self.y1, self.z2), (self.x2, self.y2, self.z2),
-             (self.x2, self.y2, self.z1), (self.x1, self.y1, self.z1)]
-        if self.flip:
-            c = [c[1], c[0], c[3], c[2]]
-        return c
+    def left_normal(self):
+        """Unit XY normal on the left of the line x1,y1 -> x2,y2."""
+        L = self.length
+        return (-(self.y2 - self.y1) / L, (self.x2 - self.x1) / L) if L > 1e-9 else (0.0, 0.0)
+
+    def drawn_corners(self):
+        """Quad in drawn order; its normal points along left_normal()."""
+        return [(self.x1, self.y1, self.z2), (self.x2, self.y2, self.z2),
+                (self.x2, self.y2, self.z1), (self.x1, self.y1, self.z1)]
 
     def touches_exterior(self) -> bool:
         return self.room_from == LIMBO or self.room_to == LIMBO
+
+
+def _reverse_quad(c):
+    return [c[1], c[0], c[3], c[2]]
 
 
 @dataclass
@@ -191,6 +197,40 @@ class Project:
         if ida == LIMBO and idb != LIMBO:
             ida, idb = idb, ida
         p.room_from, p.room_to = ida, idb
+
+    def _side_of(self, p: Portal, rid: str) -> int:
+        """+1 if room rid is on the portal's left, -1 if on its right, 0 if unknown."""
+        r = self.room_by_id(rid)
+        if r is None:
+            return 0
+        nx, ny = p.left_normal()
+        mx, my = (p.x1 + p.x2) / 2, (p.y1 + p.y2) / 2
+        zc = (p.z1 + p.z2) / 2
+        left = r.contains(mx + nx * 0.15, my + ny * 0.15, zc)
+        right = r.contains(mx - nx * 0.15, my - ny * 0.15, zc)
+        if left != right:
+            return 1 if left else -1
+        (ax, ay, _), (bx, by, _) = r.bounds()
+        d = ((ax + bx) / 2 - mx) * nx + ((ay + by) / 2 - my) * ny
+        return 0 if abs(d) < 1e-6 else (1 if d > 0 else -1)
+
+    def portal_rooms(self, p: Portal):
+        """(from, to) as written to the ytyp. Every vanilla exterior portal goes
+        from the room to limbo, so a limbo -> room portal is written reversed."""
+        if p.room_from == LIMBO and p.room_to != LIMBO:
+            return p.room_to, p.room_from
+        return p.room_from, p.room_to
+
+    def portal_corners(self, p: Portal):
+        """Quad as written to the ytyp, wound so its normal points from the
+        written roomFrom towards roomTo, as about 9 in 10 of Rockstar's exterior
+        portals are. The drawn direction doesn't matter; `flip` reverses it."""
+        rf, rt = self.portal_rooms(p)
+        side = self._side_of(p, rf) or -self._side_of(p, rt)
+        c = p.drawn_corners()
+        if side > 0:  # room_from is on the left, where the drawn normal points
+            c = _reverse_quad(c)
+        return _reverse_quad(c) if p.flip else c
 
     def unique_room_name(self, base: str = "room") -> str:
         names = {r.name for r in self.rooms}

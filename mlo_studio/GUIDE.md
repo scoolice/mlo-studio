@@ -152,6 +152,14 @@ my_shop/
 
 FiveM can only load the binary versions of .ytyp and .ymap.
 
+If CodeWalker is on this PC, MLO Studio does steps 1-3 for you when it
+builds. The message after the build says "already converted", and the files
+are in stream/. If it can't find CodeWalker, use Tools > Set CodeWalker
+folder... and pick the folder that has CodeWalker.exe in it. Then skip to
+step 4.
+
+To do it by hand:
+
 1. Open CodeWalker > Tools > RPF Explorer.
 2. Use Import XML and choose xml_source/my_shop.ytyp.xml. Save the result
    as stream/my_shop.ytyp.

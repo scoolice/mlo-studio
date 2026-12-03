@@ -33,6 +33,13 @@ for the beginner guide, which is also in `mlo_studio/GUIDE.md`.
   containing the `CMloInstanceDef` that places the interior in the world.
 - Resource packaging: creates `fxmanifest.lua`, `stream/`, `xml_source/` and
   a `NEXT_STEPS.txt`, and copies your .ydr/.ybn/.ytd from an assets folder.
+- Automatic conversion (Windows, optional): if CodeWalker is installed, the
+  build also converts the XML into the binary .ytyp/.ymap FiveM needs, using
+  CodeWalker's own `CodeWalker.Core.dll`. The first build looks for a
+  `CodeWalker*` folder near MLO Studio and in Desktop, Downloads, Documents
+  and Program Files. You can also pick it with Tools → Set CodeWalker folder,
+  or switch this off in the Tools menu. Without CodeWalker the build still
+  works, and `NEXT_STEPS.txt` explains the manual step.
 - Validation: checks the project live in the Problems tab (unreachable
   rooms, no exit portal, overlapping rooms, bad names, entities outside rooms
   and more). Tools → Check resource folder scans any resource for missing
@@ -71,7 +78,8 @@ interior's origin is 0,0,0. A room id of `""` means outside/limbo.
   an angled building needs its rooms modelled square to the interior's axes.
   You can still rotate the whole interior with the project heading.
 - Rotation is heading-only, around Z, for both the interior and its entities.
-- FiveM streams binary files only, so the generated XML must be imported into
+- FiveM streams binary files only. Without automatic conversion (no
+  CodeWalker, or not on Windows), the generated XML must be imported into
   CodeWalker once and saved as .ytyp/.ymap. `NEXT_STEPS.txt` explains how.
 - Portal flags and room flags are raw numbers. Leave them at 0 unless you know
   what you need. Check rotations and portal facing in CodeWalker before you

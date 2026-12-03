@@ -63,10 +63,11 @@ class _W:
             self.lines.append(f"{self._pad()}{int(v)}")
         self.close(tag)
 
-    def vec3_array(self, tag, points):
-        self.open(tag, 'content="vector3_array"')
+    def vec4_items(self, tag, points):
+        # CodeWalker reads portal corners as Vector4 <Item>s, not a vector3_array.
+        self.open(tag)
         for x, y, z in points:
-            self.lines.append(f"{self._pad()}{f(x)}, {f(y)}, {f(z)}")
+            self.lines.append(f"{self._pad()}<Item>{f(x)}, {f(y)}, {f(z)}, {f(0.0)}</Item>")
         self.close(tag)
 
     def result(self) -> str:
@@ -93,7 +94,7 @@ def _entity_def(w: _W, e: Entity, item_type="CEntityDef"):
     w.val("parentIndex", -1)
     w.val("lodDist", float(e.lod_dist))
     w.val("childLodDist", 0.0)
-    w.text("lodLevel", "LODTYPES_DEPTH_HD")
+    w.text("lodLevel", "LODTYPES_DEPTH_ORPHANHD")  # all 14k vanilla MLO entities
     w.val("numChildren", 0)
     w.text("priorityLevel", "PRI_REQUIRED")
     w.empty("extensions")
@@ -138,7 +139,7 @@ def build_ytyp(p: Project) -> str:
     w.empty("clipDictionary")
     w.empty("drawableDictionary")
     w.empty("physicsDictionary")
-    w.text("assetType", "ASSET_TYPE_UNINITIALIZED")
+    w.text("assetType", "ASSET_TYPE_ASSETLESS")  # as every vanilla MLO
     w.text("assetName", p.name)
     w.empty("extensions")
     w.val("mloFlags", 0)
@@ -189,13 +190,14 @@ def build_ytyp(p: Project) -> str:
         w.open("portals")
         for pt in p.portals:
             w.open("Item")
-            w.val("roomFrom", p.room_index(pt.room_from))
-            w.val("roomTo", p.room_index(pt.room_to))
+            rf, rt = p.portal_rooms(pt)
+            w.val("roomFrom", p.room_index(rf))
+            w.val("roomTo", p.room_index(rt))
             w.val("flags", pt.flags)
             w.val("mirrorPriority", 0)
             w.val("opacity", 0)
             w.val("audioOcclusion", 0)
-            w.vec3_array("corners", pt.corners())
+            w.vec4_items("corners", p.portal_corners(pt))
             w.empty("attachedObjects")
             w.close("Item")
         w.close("portals")

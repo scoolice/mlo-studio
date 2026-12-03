@@ -57,6 +57,37 @@ class ModelTests(unittest.TestCase):
             p.detect_portal_rooms(pt)
             self.assertEqual((pt.room_from, pt.room_to), (a.id, LIMBO))
 
+    def test_portal_winding_points_from_to(self):
+        # Rockstar's exterior portals face from roomFrom towards roomTo,
+        # whichever way the line was drawn. Normal = (c1-c0) x (c2-c0).
+        def normal_xy(c):
+            u = [c[1][k] - c[0][k] for k in range(3)]
+            w = [c[2][k] - c[0][k] for k in range(3)]
+            return (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2])
+
+        p, a, b = two_rooms()
+        cases = [((1, 0, 2, 0), a.id, LIMBO, (0, -1)),   # a's south wall, out
+                 ((2, 0, 1, 0), a.id, LIMBO, (0, -1)),
+                 ((4, 1, 4, 2), a.id, b.id, (1, 0)),     # a -> b
+                 ((4, 2, 4, 1), a.id, b.id, (1, 0)),
+                 ((4, 1, 4, 2), b.id, a.id, (-1, 0)),    # b -> a
+                 ((8, 1, 8, 2), LIMBO, b.id, (1, 0))]    # written as b -> limbo, out
+        for coords, rf, rt, want in cases:
+            pt = Portal(*coords, room_from=rf, room_to=rt)
+            nx, ny = normal_xy(p.portal_corners(pt))
+            self.assertGreater(nx * want[0] + ny * want[1], 0, (coords, rf, rt))
+            pt.flip = True
+            nx, ny = normal_xy(p.portal_corners(pt))
+            self.assertLess(nx * want[0] + ny * want[1], 0, ("flip", coords))
+
+    def test_exterior_portal_written_room_to_limbo(self):
+        p, a, _ = two_rooms()
+        p.portals.append(Portal(1, 0, 2, 0, room_from=LIMBO, room_to=a.id))
+        mlo = ET.fromstring(build_ytyp(p)).find("archetypes/Item")
+        pt = mlo.find("portals/Item")
+        self.assertEqual((pt.find("roomFrom").get("value"), pt.find("roomTo").get("value")),
+                         ("1", "0"))
+
     def test_room_index(self):
         p, a, b = two_rooms()
         self.assertEqual(p.room_index(LIMBO), 0)
@@ -103,8 +134,13 @@ class XmlTests(unittest.TestCase):
         self.assertEqual(len(ports), 2)
         self.assertEqual(ports[0].find("roomFrom").get("value"), "1")
         self.assertEqual(ports[0].find("roomTo").get("value"), "0")
-        corners = [l for l in ports[0].findtext("corners").splitlines() if l.strip()]
-        self.assertEqual(len(corners), 4)
+        # CodeWalker reads corners as <Item>x, y, z, w</Item>; any other layout
+        # silently zeroes X/Y on conversion.
+        corners = [[float(v) for v in i.text.split(",")]
+                   for i in ports[0].findall("corners/Item")]
+        # Wound so the normal points out of the shop (-Y), towards limbo.
+        self.assertEqual(corners, [[1, -3, 2.4, 0], [-1, -3, 2.4, 0],
+                                   [-1, -3, 0, 0], [1, -3, 0, 0]])
 
     def test_attached_objects_and_sets(self):
         names = [e.findtext("archetypeName") for e in self.mlo.findall("entities/Item")]

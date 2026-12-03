@@ -4,9 +4,11 @@ from __future__ import annotations
 import os
 import shutil
 
+from . import cwconvert
 from .model import Project
 from .xmlgen import build_ytyp, build_ymap, ymap_name
 
+CONVERTED_PREFIX = "converted to binary with CodeWalker"
 STREAM_EXTS = {".ydr", ".ybn", ".ytd", ".ydd", ".yft", ".ycd", ".ytyp", ".ymap"}
 
 
@@ -25,16 +27,25 @@ data_file 'DLC_ITYP_REQUEST' 'stream/{p.name}.ytyp'
 """
 
 
-NEXT_STEPS = """NEXT STEPS - turning this into a working interior
-===================================================
-
-FiveM can only stream the *binary* .ytyp and .ymap files, so the two XML
+CONVERT_MANUAL = """FiveM can only stream the *binary* .ytyp and .ymap files, so the two XML
 files in xml_source/ must be converted once with CodeWalker:
 
  1. Open CodeWalker -> Tools -> RPF Explorer.
  2. Choose "Import XML" (File menu or right-click) and select
     xml_source/{ytyp}.ytyp.xml  -> save the result as stream/{ytyp}.ytyp
  3. Do the same for xml_source/{ymap}.ymap.xml -> stream/{ymap}.ymap
+    (Tip: set your CodeWalker folder in MLO Studio -> Tools and the build
+    does steps 1-3 for you.)"""
+
+CONVERT_DONE = """ 1-3. Done for you: MLO Studio converted xml_source/ into
+    stream/{ytyp}.ytyp and stream/{ymap}.ymap with CodeWalker.
+    The XML is kept so you can open it in CodeWalker if you want to."""
+
+NEXT_STEPS = """NEXT STEPS - turning this into a working interior
+===================================================
+
+{convert}
+
  4. Make sure your models (.ydr), collisions (.ybn) and textures (.ytd)
     are in stream/. Their file names must match the archetype names you
     used for entities in MLO Studio (e.g. entity "{name}_shell" needs
@@ -51,8 +62,11 @@ data_file 'DLC_ITYP_REQUEST' line for it in fxmanifest.lua.
 """
 
 
-def build_resource(p: Project, out_dir: str) -> tuple[str, list[str]]:
-    """Create <out_dir>/<resource_name>/. Returns (path, log lines)."""
+def build_resource(p: Project, out_dir: str,
+                   codewalker: str | None = None) -> tuple[str, list[str]]:
+    """Create <out_dir>/<resource_name>/. Returns (path, log lines).
+
+    With a CodeWalker folder, the XML is also converted to binary in stream/."""
     log = []
     root = os.path.join(out_dir, p.resource_name)
     stream = os.path.join(root, "stream")
@@ -64,15 +78,12 @@ def build_resource(p: Project, out_dir: str) -> tuple[str, list[str]]:
         fh.write(fxmanifest(p))
     log.append("wrote fxmanifest.lua")
 
-    with open(os.path.join(xml_dir, f"{p.name}.ytyp.xml"), "w", encoding="utf-8") as fh:
-        fh.write(build_ytyp(p))
-    with open(os.path.join(xml_dir, f"{ymap_name(p)}.ymap.xml"), "w", encoding="utf-8") as fh:
-        fh.write(build_ymap(p))
+    xml_paths = [os.path.join(xml_dir, f"{p.name}.ytyp.xml"),
+                 os.path.join(xml_dir, f"{ymap_name(p)}.ymap.xml")]
+    for path, text in zip(xml_paths, (build_ytyp(p), build_ymap(p))):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
     log.append(f"wrote xml_source/{p.name}.ytyp.xml and {ymap_name(p)}.ymap.xml")
-
-    with open(os.path.join(root, "NEXT_STEPS.txt"), "w", encoding="utf-8") as fh:
-        fh.write(NEXT_STEPS.format(ytyp=p.name, ymap=ymap_name(p), name=p.name,
-                                   res=p.resource_name))
 
     copied = 0
     seen = {}
@@ -91,4 +102,26 @@ def build_resource(p: Project, out_dir: str) -> tuple[str, list[str]]:
         log.append(f"copied {copied} asset file(s) from {p.assets_folder}")
     else:
         log.append("no assets folder set - copy your .ydr/.ybn/.ytd into stream/ yourself")
+
+    # Convert last, so a same-named file in the assets folder can't replace it.
+    converted = False
+    if codewalker:
+        try:
+            names = cwconvert.convert(xml_paths, stream, codewalker)
+            converted = True
+            log.append(f"{CONVERTED_PREFIX}: stream/{', stream/'.join(names)}")
+        except cwconvert.ConvertError as ex:
+            log.append(f"CODEWALKER CONVERSION FAILED ({ex}) - convert the XML by hand, "
+                       "see NEXT_STEPS.txt")
+    if not converted:
+        stale = [fn for fn in (f"{p.name}.ytyp", f"{ymap_name(p)}.ymap")
+                 if os.path.isfile(os.path.join(stream, fn))]
+        if stale:
+            log.append(f"WARNING: stream/{' and stream/'.join(stale)} are from an earlier "
+                       "build and don't include this build's changes. Convert the new XML.")
+
+    fmt = dict(ytyp=p.name, ymap=ymap_name(p), name=p.name, res=p.resource_name)
+    with open(os.path.join(root, "NEXT_STEPS.txt"), "w", encoding="utf-8") as fh:
+        fh.write(NEXT_STEPS.format(convert=(CONVERT_DONE if converted else CONVERT_MANUAL)
+                                   .format(**fmt), **fmt))
     return root, log

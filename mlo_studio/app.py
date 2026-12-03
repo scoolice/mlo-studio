@@ -9,7 +9,8 @@ from tkinter import ttk, filedialog, messagebox
 from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, example_project
 from .canvas import PlanCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name
-from .packager import build_resource
+from .packager import build_resource, CONVERTED_PREFIX
+from . import cwconvert
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
 
@@ -290,6 +291,7 @@ class App(tk.Tk):
         self.last_archetype = ""
         self.scan_issues = []
         self._issue_objs = {}
+        self.settings = cwconvert.load_settings()
 
         self._build_menu()
         self._build_layout()
@@ -342,6 +344,12 @@ class App(tk.Tk):
 
         tm = tk.Menu(m, tearoff=0)
         tm.add_command(label="Check resource folder...", command=self.scan_folder)
+        tm.add_separator()
+        self.auto_convert_var = tk.BooleanVar(value=self.settings.get("auto_convert", True))
+        tm.add_checkbutton(label="Convert XML with CodeWalker when building",
+                           variable=self.auto_convert_var, command=self._auto_convert_changed)
+        tm.add_command(label="Set CodeWalker folder...", command=self.set_codewalker_folder)
+        tm.add_separator()
         tm.add_command(label="Show project problems", command=lambda: self.tabs.select(self.problems_tab))
         tm.add_command(label="Fit view", accelerator="F", command=lambda: self.canvas.fit_view())
         m.add_cascade(label="Tools", menu=tm)
@@ -679,16 +687,72 @@ class App(tk.Tk):
                                             "(e.g. your server's resources folder)")
         if not out:
             return
+        cw = self._codewalker_for_build()
+        self.set_status("Building resource..." + (" (converting with CodeWalker)" if cw else ""))
+        self.update_idletasks()
         try:
-            root, log = build_resource(self.project, out)
+            root, log = build_resource(self.project, out, cw)
         except OSError as ex:
             messagebox.showerror(APP_NAME, f"Build failed:\n{ex}")
             return
         self.scan_issues = (root, scan_resource(root))
         self._refresh_problems()
-        messagebox.showinfo(APP_NAME, f"Created {root}\n\n" + "\n".join(f"• {l}" for l in log)
-                            + "\n\nOne manual step is left: convert the two XML files with "
-                              "CodeWalker. Open NEXT_STEPS.txt in the folder for how.")
+        self.set_status(f"Built {root}")
+        if any(l.startswith(CONVERTED_PREFIX) for l in log):
+            tail = ("\n\nThe .ytyp and .ymap are already converted. Add your models to "
+                    "stream/ and it's ready to test. NEXT_STEPS.txt has the rest.")
+        elif not cw and cwconvert.supported():
+            tail = ("\n\nOne manual step is left: convert the two XML files with CodeWalker "
+                    "(see NEXT_STEPS.txt). Tip: Tools > Set CodeWalker folder... lets MLO "
+                    "Studio do this for you.")
+        else:
+            tail = ("\n\nOne manual step is left: convert the two XML files with "
+                    "CodeWalker. Open NEXT_STEPS.txt in the folder for how.")
+        messagebox.showinfo(APP_NAME, f"Created {root}\n\n"
+                            + "\n".join(f"• {l}" for l in log) + tail)
+
+    # ------------------------------------------------------------ CodeWalker conversion
+    def _codewalker_for_build(self):
+        """Folder to convert with. Finds and remembers CodeWalker on first use."""
+        if not (self.auto_convert_var.get() and cwconvert.supported()):
+            return None
+        folder = cwconvert.configured_folder(self.settings)
+        if folder is None and not self.settings.get("codewalker_folder"):
+            folder = cwconvert.find_codewalker()
+            if folder:
+                self.settings["codewalker_folder"] = folder
+                self._save_settings()
+        return folder
+
+    def _save_settings(self):
+        try:
+            cwconvert.save_settings(self.settings)
+        except OSError as ex:
+            self.set_status(f"Couldn't save settings: {ex}")
+
+    def _auto_convert_changed(self):
+        self.settings["auto_convert"] = self.auto_convert_var.get()
+        self._save_settings()
+
+    def set_codewalker_folder(self):
+        if not cwconvert.supported():
+            messagebox.showinfo(APP_NAME, "Automatic conversion only works on Windows.")
+            return
+        current = self.settings.get("codewalker_folder", "")
+        folder = filedialog.askdirectory(
+            title="Pick your CodeWalker folder (the one with CodeWalker.exe)",
+            initialdir=current if os.path.isdir(current) else None)
+        if not folder:
+            return
+        if not cwconvert.is_codewalker_folder(folder):
+            messagebox.showerror(APP_NAME, f"{cwconvert.DLL} isn't in that folder.\n\n"
+                                           "Pick the folder where CodeWalker.exe is.")
+            return
+        self.settings["codewalker_folder"] = os.path.normpath(folder)
+        self.settings["auto_convert"] = True
+        self.auto_convert_var.set(True)
+        self._save_settings()
+        self.set_status(f"Builds will convert XML with CodeWalker from {folder}")
 
     def scan_folder(self):
         folder = filedialog.askdirectory(title="Pick a FiveM resource folder to check "

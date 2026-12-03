@@ -74,7 +74,15 @@ def _corners(el):
         return []
     items = [i for i in c if _local(i.tag) == "Item"]
     if items:
-        return [(float(i.get("x", 0)), float(i.get("y", 0)), float(i.get("z", 0))) for i in items]
+        out = []
+        for i in items:
+            if i.get("x") is not None:
+                out.append((float(i.get("x", 0)), float(i.get("y", 0)), float(i.get("z", 0))))
+            else:  # CodeWalker's own form: <Item>x, y, z, w</Item>
+                nums = [float(t) for t in _NUM.findall(i.text or "")]
+                if len(nums) >= 3:
+                    out.append(tuple(nums[:3]))
+        return out
     nums = [float(t) for t in _NUM.findall(c.text or "")]
     return [tuple(nums[i:i + 3]) for i in range(0, len(nums) - 2, 3)]
 
@@ -162,16 +170,18 @@ def import_ytyp(path: str, name: str | None = None):
         pt = Portal(x1, y1, x2, y2, min(zs), max(zs),
                     rid(_num(it, "roomFrom", 0, int)), rid(_num(it, "roomTo", 0, int)),
                     _num(it, "flags", 0, int))
-        if math.hypot(x2 - x1, y2 - y1) < 0.01:
-            flat += 1
+        a = _normal(cs)
+        if abs(a[2]) > 0.7 * math.hypot(*a) or max(zs) - min(zs) < 0.01:
+            flat += 1  # floor/ceiling opening: its normal points up or down
         else:
-            a, b = _normal(cs), _normal(pt.corners())
-            if sum(i * j for i, j in zip(a, b)) < 0:
+            if sum(i * j for i, j in zip(a, _normal(p.portal_corners(pt)))) < 0:
                 pt.flip = True
         p.portals.append(pt)
     if flat:
-        warnings.append(f"{flat} portal(s) are horizontal (floor/ceiling openings); "
-                        "MLO Studio only edits wall portals, so they import with zero width.")
+        warnings.append(f"{flat} portal(s) are horizontal (floor/ceiling openings, e.g. "
+                        "stairwells). MLO Studio only edits wall portals, so they import "
+                        "as flat lines with zero height. Redraw them as wall portals, "
+                        "or keep editing this interior in CodeWalker.")
 
     # entities
     tilted = 0

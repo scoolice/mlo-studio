@@ -41,49 +41,86 @@ Built and working:
   project panel (click empty space in the planner).
 - **Docs**: `README.md`, `INSTALL.txt`, the in-app beginner guide
   `mlo_studio/GUIDE.md` (F1), and the map help text (`MAP_HELP` in `app.py`).
-- **Tests**: 43 unittest tests for the non-UI modules, all passing.
+- **Tests**: 55 unittest tests for the non-UI modules, all passing (2 need CodeWalker).
 
-## The open question: which direction?
+## Direction: full MLO builder (decided Dec 2 2026)
 
-The owner found **SwisserAI's FiveM Interior Builder**
-(https://ai.swisser.dev/fivem-mlo-builder). That web tool already does room
-layout, about 3,000 real GTA props, a first-person walkthrough, and paid
-builds of a streamed interior. It does **not** show the real map, so it
-can't tell you whether an interior fits inside a given building.
-
-What the owner actually wants is a tool to run **next to CodeWalker, to work
-out how big the building is** that an interior will go into. The map
-underlay / world view was built for exactly that.
-
-Proposed direction, **not yet confirmed by the owner**: make MLO Studio a
-lean **sizing companion**. You trace a building's footprint over the map,
-read off the dimensions and world position, then design and build in
-SwisserAI (or keep using the existing export). **Ask the owner before
-removing any existing features.**
+The owner looked at **SwisserAI's FiveM Interior Builder**
+(https://ai.swisser.dev/fivem-mlo-builder) and an earlier proposal to turn
+MLO Studio into a lean "sizing companion" for it. They chose to keep MLO
+Studio a **full MLO builder** instead: keep and grow the room, portal,
+entity and export features, and make the exported files correct. Don't
+remove features or build SwisserAI export.
 
 ## Suggested next tasks (in priority order)
 
-1. **Confirm the direction** above with the owner.
+1. **Test in game**: `build/mlostudio_test/` (see "Verified" below).
 2. **Measuring tape tool**: click-drag to measure a distance (and angle) in
    metres, in local and world view.
 3. **"Outline building" mode**: trace a building footprint (polygon) over the
    map underlay and show its width, depth and area. Optionally turn the
    outline into rooms.
-4. **Export to SwisserAI's builder JSON**: the web tool has "Download/Load
-   project (builder JSON)". The format is undocumented. Ask the owner to
-   download a sample project file from the site and add it to the repo
-   (e.g. `samples/`) before writing an exporter. Don't guess the format.
+4. **Undo/redo** first. It matters most for a full builder.
 5. **Document the map features** in `README.md` and `GUIDE.md`. Right now
    they are only explained in the in-app "Map > How do I get a map image?"
    text.
-6. **Undo/redo** (there is none yet; Delete is permanent until you reload).
+6. Undo/redo: see 4 (there is none yet; Delete is permanent until you reload).
 7. **Commit UI smoke tests.** The earlier ones were throwaway scripts. They
    built `App()`, stubbed `messagebox`/`filedialog`, drove the canvas with
    `event_generate`, and checked the results. Turning them into
    `tests/test_ui.py` would catch regressions (skip the test if no display
    is available).
 
-## Not yet verified in the real world (important)
+## Verified against CodeWalker and vanilla data (Dec 3 2026)
+
+On the owner's main PC (CodeWalker 3.0 dev48 is at
+`..\CodeWalker30_dev48`, GTA V at `E:\SteamLibrary\steamapps\common\Grand Theft Auto V`)
+`CodeWalker.Core.dll` was loaded from PowerShell 5.1 (`UnsafeLoadFrom`) to:
+
+- **Round-trip our XML** (`XmlMeta.GetData` -> binary -> `MetaXml.GetXml`).
+  This found that portal `corners` written as `content="vector3_array"` lost
+  X/Y; CodeWalker wants `<Item>x, y, z, w</Item>`. Fixed in `xmlgen.py`, and
+  `cwbridge.py` now reads that text form (real CodeWalker exports use it).
+- **Dump 91 vanilla MLOs** (read-only) and compare:
+  - Rotation: confirmed. CodeWalker's `MloInstanceData.CreateYmapEntities`
+    gives the same world position and heading our model predicts (instance
+    quaternion stored as-is; MLO entity rotations stored inverted).
+  - Portal winding: exterior portals face from `roomFrom` towards `roomTo`
+    (89 of 90 decidable). Inner portals have no convention (17 vs 15).
+    `Project.portal_corners` now winds automatically by this rule; the drawn
+    direction no longer matters, and "Flip facing" reverses the result.
+  - Every vanilla MLO uses `assetType ASSET_TYPE_ASSETLESS`, and every MLO
+    entity uses `LODTYPES_DEPTH_ORPHANHD`. Both are now the defaults.
+  - Kept on purpose: ymap `contentFlags=9`, because CodeWalker's own
+    `CalcFlags()` leaves it unchanged (vanilla's 73 adds 64, which goes with
+    `physicsDictionaries`). Also kept: our computed MLO bbox (vanilla leaves
+    it zero), limbo bounds of 0, and room flags 0 (vanilla often uses
+    96/111; meaning unknown).
+  - Importer: all 91 vanilla MLOs import without errors. Horizontal portals
+    (stairwells) were being imported silently as zero-height lines; they
+    now trigger the warning.
+- **Timecycles**: all six names in `TIMECYCLE_EXAMPLES` exist in the game's
+  `timecycle_mods_*.xml`.
+
+Still open: nothing has been tested **in game** yet. A test resource built
+with binary files lives in `build/mlostudio_test/` (gitignored).
+
+**Automatic conversion** (owner approved, Dec 3 2026): `cwconvert.py` runs a
+small PowerShell 5.1 script that loads `CodeWalker.Core.dll` and calls
+`XmlMeta.GetData`. It loads each result back with `YtypFile`/`YmapFile`
+before writing it. `build_resource(p, out, codewalker=folder)` converts into
+`stream/` after copying assets. On any failure it logs the failure and falls
+back to the manual `NEXT_STEPS.txt`. If it doesn't convert but older binaries
+are in `stream/`, it warns that they are out of date. The CodeWalker folder
+and the on/off switch are saved per user in `%APPDATA%\MLO Studio\settings.json`,
+not in the project. The first build auto-detects the folder
+(`find_codewalker`). `tests/test_cwconvert.py` runs a real conversion only
+when CodeWalker is found, or when `MLO_STUDIO_CODEWALKER` points to it.
+Gotchas: PowerShell 5.1 can't call generic methods
+(`GetFile[T]`), so use `ExtractFile` + `Load(bytes, entry)`. Use
+`UnsafeLoadFrom`, because the DLL comes from a downloaded zip.
+
+## Previously unverified (kept for history)
 
 None of the output has been loaded into **CodeWalker or the game** yet. The
 owner's main PC has CodeWalker; the laptop this was built on doesn't. Treat
@@ -94,7 +131,8 @@ these as assumptions to check:
   is written *non-inverted*. `cwbridge.py` mirrors this when importing.
   If imported or exported headings come out mirrored in CodeWalker, this is
   the place to fix, in both files.
-- **Portal corner winding**: corners are written top-left, top-right,
+- **Portal corner winding** (SUPERSEDED: now automatic, see "Verified" above).
+  Originally corners were written top-left, top-right,
   bottom-right, bottom-left along the portal line. There is a per-portal
   "Flip facing" toggle in case the winding needs reversing. Nobody has
   checked which order the game wants.
@@ -123,6 +161,8 @@ mlo_studio/
   validate.py           validate_project, scan_resource -> list[Issue]
   cwbridge.py           read_mlo_names, import_ytyp, apply_ymap_placement,
                         parse_coords
+  cwconvert.py          optional XML -> binary via CodeWalker.Core.dll;
+                        per-user settings (CodeWalker folder, on/off)
   canvas.py             PlanCanvas: drawing, hit testing, mouse tools,
                         world view transforms, map underlay rendering
   app.py                App (main window, menus, file I/O, export, map,
@@ -160,7 +200,7 @@ tests/                  test_core.py, test_cwbridge.py (stdlib unittest)
 
 ```
 python run.py                              # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v    # 43 tests, should all pass
+python -m unittest discover -s tests -v    # 55 tests, should all pass
 ```
 
 To try out exports: File > Open example project, then Export > Build FiveM
