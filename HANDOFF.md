@@ -128,7 +128,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 175 tests
+python -m unittest discover -s tests -v        # 182 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -401,10 +401,18 @@ Built and working:
 3. **Selection the other way**: click in CodeWalker and the item is selected
    in MLO Studio.
 3b. **The one-stop-shop plan** under "Direction" above: walls, doors and
-   windows are done (see "Walls MLO Studio makes"). Next: textures per
-   surface, then prop placement. The owner also asked (Dec 3) for locking
-   things (e.g. room boxes) so they can't be dragged by accident, and for
-   undo.
+   windows are done (see "Walls MLO Studio makes"). Next, in the owner's
+   order (Dec 3): a **prop browser** (search the game's props, click to drop,
+   snap to floor/wall), then **textures per surface**.
+   - ~~Locking and undo~~: done Dec 3. **Undo** (`history.History`):
+     snapshots of `Project.to_dict()` as JSON after every `App.changed()`,
+     100 steps, the selection kept by id, the "unsaved" star from
+     `History.dirty`. Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, toolbar buttons and the
+     Edit menu. **Locked** (`locked` on Room/Portal/Opening/Entity, MLO
+     Studio only, not written to XML): the owner decided it **only stops
+     movement**. A locked object still selects with a click and can be
+     deleted (undo covers that), but drags and handles do nothing. Edit >
+     "Lock all rooms" / "Unlock everything".
 4. **Separate copy per location** (the owner's 24/7 goal): **built Dec 3,
    not tested in game.** File > Make a copy for this location... renames the
    imported MLO. `Project.is_copy` (imported and the name differs, ignoring
@@ -513,14 +521,15 @@ mlo_studio/
   canvas.py                 PlanCanvas (top view)
   elevation.py              ElevationCanvas (front and side views; move and resize)
   meshgen.py                wall shape -> model (.ydr.xml + .dds) and collision (.ybn.xml) XML
-  walls.py                  a project's wall types -> generated files, collision that follows the walls
+  walls.py                  wall types, room walls and openings -> generated models and collision
+  history.py                undo / redo (project snapshots)
   app.py                    main window, four-view layout, 3D pane, menus, PropsPanel, dialogs
   GUIDE.md                  beginner guide (F1); has "Editing an interior that already exists"
 codewalker_addon/           C# net48 add-on that drives the user's CodeWalker:
                             Program.cs (start), Bridge.cs (pipe commands), Embed.cs (into MLO Studio),
                             FullSpeed.cs (render while not the active window)
 tools/                      PowerShell + Python helpers for game files (cwenv.ps1 is shared)
-tests/                      test_core, test_cwbridge, test_cwconvert, test_cwview, test_lossless, test_setup_check, test_ui, test_walls
+tests/                      test_core, test_cwbridge, test_cwconvert, test_cwview, test_lossless, test_history, test_setup_check, test_ui, test_walls
 ```
 
 ## Conventions and gotchas

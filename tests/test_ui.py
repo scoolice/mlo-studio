@@ -343,6 +343,48 @@ class ImportedInUi(unittest.TestCase):
         self.assertAlmostEqual(pt.width, 1.6)
         self.assertEqual((pt.x1, pt.x2), (o.x1, o.x2))
 
+    def test_locked_room_selects_but_doesnt_move(self):
+        c, r = self.app.canvas, self.p.rooms[0]
+        c.fit_view()
+        self.app.update()
+        spot = c.w2s((r.x1 + r.x2) / 2 + 0.37, (r.y1 + r.y2) / 2 + 0.41)  # open floor
+        self.app.lock_rooms(True)
+        self.assertTrue(all(room.locked for room in self.p.rooms))
+        before = (r.x1, r.y1, r.x2, r.y2)
+        c.on_down(SimpleNamespace(x=spot[0], y=spot[1]))
+        self.assertIs(self.app.selection, r)  # a click still selects it, to unlock it
+        c.on_move(SimpleNamespace(x=spot[0] + 60, y=spot[1] + 60))
+        c.on_up(SimpleNamespace(x=spot[0] + 60, y=spot[1] + 60))
+        self.assertEqual((r.x1, r.y1, r.x2, r.y2), before)  # but a drag doesn't move it
+        self.assertEqual(c._room_corner_at(r, *c.w2s(r.x1, r.y1)) is not None, True)
+        corner = c.w2s(r.x1, r.y1)  # nor its corner handles
+        c.on_down(SimpleNamespace(x=corner[0], y=corner[1]))
+        c.on_move(SimpleNamespace(x=corner[0] - 40, y=corner[1] + 40))
+        c.on_up(SimpleNamespace(x=corner[0] - 40, y=corner[1] + 40))
+        self.assertEqual((r.x1, r.y1, r.x2, r.y2), before)
+        self.app.lock_rooms(False)
+        self.assertFalse(any(room.locked for room in self.p.rooms))
+
+    def test_undo_a_drag_keeps_the_selection(self):
+        c = self.app.canvas
+        c.fit_view()
+        self.app.update()
+        e = next(x for x in self.p.entities if not x.entity_set)
+        x0, y0 = e.x, e.y
+        sx, sy = c.w2s(e.x, e.y)
+        c.on_down(SimpleNamespace(x=sx, y=sy))
+        c.on_move(SimpleNamespace(x=sx + 2 * c.scale, y=sy))
+        c.on_up(SimpleNamespace(x=sx + 2 * c.scale, y=sy))
+        self.assertNotEqual(e.x, x0)
+        self.app.undo()
+        moved_back = next(x for x in self.app.project.entities if x.id == e.id)
+        self.assertEqual((moved_back.x, moved_back.y), (x0, y0))
+        self.assertIs(self.app.selection, moved_back)
+        # Back exactly to the imported file (undo keeps the original XML too).
+        self.assertEqual(xml_canon(ET.fromstring(build_ytyp(self.app.project))), self.source)
+        self.app.redo()
+        self.assertNotEqual(next(x for x in self.app.project.entities if x.id == e.id).x, x0)
+
     def test_wall_types(self):
         from mlo_studio import app as A
         settings = {"width": 4.0, "height": 3.0, "thickness": 0.2, "door_x": 1.5,

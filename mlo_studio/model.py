@@ -43,6 +43,7 @@ class Room:
     raw: str = ""
     orig: dict = field(default_factory=dict)
     make_walls: bool = False  # MLO Studio builds its walls, floor and ceiling (walls.py)
+    locked: bool = False      # can't be clicked or dragged in the views (only in MLO Studio)
     # The box stored in the imported file, [x1, y1, z1, x2, y2, z2], when it
     # disagreed with the room's walls and the room is shown where its walls are.
     file_box: list | None = None
@@ -138,6 +139,7 @@ class Portal(_Upright):
     id: str = field(default_factory=new_id)
     raw: str = ""
     orig: dict = field(default_factory=dict)
+    locked: bool = False     # can't be clicked or dragged in the views (only in MLO Studio)
 
     def left_normal(self):
         """Unit XY normal on the left of the line x1,y1 -> x2,y2."""
@@ -173,6 +175,7 @@ class Opening(_Upright):
     z2: float = 2.2
     depth: float = 0.2
     id: str = field(default_factory=new_id)
+    locked: bool = False
 
 
 @dataclass
@@ -190,6 +193,7 @@ class Entity:
     id: str = field(default_factory=new_id)
     raw: str = ""
     orig: dict = field(default_factory=dict)
+    locked: bool = False       # can't be clicked or dragged in the views (only in MLO Studio)
 
 
 @dataclass

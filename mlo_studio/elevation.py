@@ -216,7 +216,9 @@ class ElevationCanvas(tk.Canvas):
     def _handles(self, obj):
         """The selected room's or portal's handles: (sx, sy, side, end), where
         side is which sideways edge it moves (1 low, 2 high, None) and end
-        which height (1 bottom, 2 top)."""
+        which height (1 bottom, 2 top). None for something locked."""
+        if getattr(obj, "locked", False):
+            return []
         if isinstance(obj, Room) and obj in self._rooms():
             h1, h2, z1, z2 = self._span(obj)
             corners = [(h1, z1, 1, 1), (h2, z1, 2, 1), (h2, z2, 2, 2), (h1, z2, 1, 2)]
@@ -289,7 +291,9 @@ class ElevationCanvas(tk.Canvas):
             return
         obj = self.hit(ev.x, ev.y)
         self.app.select(obj)
-        if obj is not None:
+        if obj is not None and obj.locked:  # selected, to see or unlock it, but not moved
+            self.app.set_status("It's locked: untick Locked in its properties to move it.")
+        elif obj is not None:
             self._drag = {"obj": obj, "start": self.s2v(ev.x, ev.y), "orig": _state(obj),
                           "moved": False}
 

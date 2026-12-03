@@ -240,12 +240,12 @@ class PlanCanvas(tk.Canvas):
                                 outline=SEL if r is sel else col,
                                 width=3 if r is sel else 2)
             lx, ly = corners[0]
-            self.create_text(lx + 6, ly + 4, text=r.name, fill="white", anchor="nw",
-                             font=("Segoe UI", 10, "bold"))
+            self.create_text(lx + 6, ly + 4, text=r.name + ("  (locked)" if r.locked else ""),
+                             fill="white", anchor="nw", font=("Segoe UI", 10, "bold"))
             self.create_text(lx + 6, ly + 21, fill="#c8ccd4", anchor="nw",
                              font=("Segoe UI", 8),
                              text=f"{r.width:g} x {r.depth:g} m  |  z {r.z1:g}-{r.z2:g}")
-            if r is sel:
+            if r is sel and not r.locked:
                 for hx, hy in corners:
                     h = self.HANDLE / 2
                     self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
@@ -259,7 +259,7 @@ class PlanCanvas(tk.Canvas):
             (x1, y1, _), (x2, y2, _) = sel.bounds()
             corners = [self.w2s(x, y) for x, y in ((x1, y2), (x2, y2), (x2, y1), (x1, y1))]
             self.create_polygon(*[c for pt in corners for c in pt], fill="", outline=SEL, width=3)
-            for hx, hy in corners:
+            for hx, hy in corners if not sel.locked else ():
                 h = self.HANDLE / 2
                 self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
 
@@ -268,7 +268,7 @@ class PlanCanvas(tk.Canvas):
             self.create_line(*a, *b, fill=SEL if o is sel else OPENING, width=4, dash=(6, 3))
             mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
             self.create_text(mx, my + 12, text=f"O{n}", fill=OPENING, font=("Segoe UI", 8, "bold"))
-            if o is sel:
+            if o is sel and not o.locked:
                 for hx, hy in (a, b):
                     self.create_oval(hx - 5, hy - 5, hx + 5, hy + 5, fill=SEL, outline="")
 
@@ -282,7 +282,7 @@ class PlanCanvas(tk.Canvas):
                              capstyle="round")
             mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
             self.create_text(mx, my - 12, text=f"P{n}", fill=col, font=("Segoe UI", 8, "bold"))
-            if pt is sel:
+            if pt is sel and not pt.locked:
                 for hx, hy in (a, b):
                     self.create_oval(hx - 5, hy - 5, hx + 5, hy + 5, fill=SEL, outline="")
 
@@ -391,6 +391,7 @@ class PlanCanvas(tk.Canvas):
 
     # ---------------------------------------------------------- hit testing
     def hit(self, sx, sy):
+        """What a click picks (locked things too: locking only stops them moving)."""
         wx, wy = self.s2w(sx, sy)
         p = self.project
         tol = 8 / self.scale
@@ -441,13 +442,13 @@ class PlanCanvas(tk.Canvas):
             return
 
         if self.tool == "select":
-            if isinstance(sel, Room):
+            if isinstance(sel, Room) and not sel.locked:
                 c = self._room_corner_at(sel, ev.x, ev.y)
                 if c is not None:
                     sel.normalize()
                     self._drag = {"kind": "resize", "obj": sel, "corner": c}
                     return
-            if isinstance(sel, (Portal, Opening)):
+            if isinstance(sel, (Portal, Opening)) and not sel.locked:
                 for end, (px, py) in ((1, (sel.x1, sel.y1)), (2, (sel.x2, sel.y2))):
                     hx, hy = self.w2s(px, py)
                     if math.hypot(hx - ev.x, hy - ev.y) <= self.HANDLE:
@@ -457,7 +458,8 @@ class PlanCanvas(tk.Canvas):
             again = obj is not None and obj is sel  # a second click may switch (see on_up)
             self.app.select(obj)
             if obj is not None:
-                self._drag = {"kind": "move", "obj": obj, "start": (wx, wy),
+                # Locked: selected (to see or unlock it) but not moved.
+                self._drag = {"kind": "move", "obj": obj, "start": (wx, wy), "locked": obj.locked,
                               "orig": _coords(obj), "moved": False, "again": again}
             return
 
@@ -489,6 +491,9 @@ class PlanCanvas(tk.Canvas):
             d["active"] = True
         if kind in ("newroom", "newportal", "newopening"):
             d["cur"] = self.snap_point(wx, wy)
+        elif kind == "move" and d.get("locked"):
+            self.app.set_status("It's locked: untick Locked in its properties to move it.")
+            return
         elif kind == "move":
             obj = d["obj"]
             dx = self.snapv(wx - d["start"][0])

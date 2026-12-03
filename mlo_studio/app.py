@@ -19,6 +19,7 @@ from .packager import build_resource, CONVERTED_PREFIX
 from . import cwconvert, cwview, meshgen, setup_check, walls
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO, NAME_RE
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
+from .history import History
 
 APP_NAME = "MLO Studio"
 TIMECYCLE_EXAMPLES = ["int_GasStation", "int_Hospital_Blue", "INT_garage",
@@ -67,6 +68,7 @@ class PropsPanel(ttk.Frame):
         if isinstance(obj, Room):
             return "Room", "room", [
                 ("Name", "name", "str", None),
+                ("Locked", "locked", "bool", None),
                 ("West X", "x1", "float", None), ("South Y", "y1", "float", None),
                 ("East X", "x2", "float", None), ("North Y", "y2", "float", None),
                 ("Floor Z", "z1", "float", None), ("Ceiling Z", "z2", "float", None),
@@ -78,6 +80,7 @@ class PropsPanel(ttk.Frame):
         if isinstance(obj, Portal):
             rooms = [(p.room_label(LIMBO), LIMBO)] + [(r.name, r.id) for r in p.rooms]
             return "Portal", "portal", [
+                ("Locked", "locked", "bool", None),
                 ("From room", "room_from", "choice", rooms),
                 ("To room", "room_to", "choice", rooms),
                 ("Width (m)", "width", "float", None), ("Height (m)", "height", "float", None),
@@ -89,6 +92,7 @@ class PropsPanel(ttk.Frame):
             ]
         if isinstance(obj, Opening):
             return "Opening", "opening", [
+                ("Locked", "locked", "bool", None),
                 ("Width (m)", "width", "float", None), ("Height (m)", "height", "float", None),
                 ("Depth (m)", "depth", "float", None),
                 ("Bottom Z", "bottom", "float", None),
@@ -103,6 +107,7 @@ class PropsPanel(ttk.Frame):
                 label = "(no room - on a portal)" if p.entity_portal(obj) else "(no room)"
                 rooms.insert(0, (label, UNLISTED))
             fields = [
+                ("Locked", "locked", "bool", None),
                 ("Model (archetype)", "archetype", "str", None),
                 ("X", "x", "float", None), ("Y", "y", "float", None),
                 ("Z", "z", "float", None),
@@ -405,6 +410,7 @@ class App(tk.Tk):
         except tk.TclError:
             pass
         self.project = Project()
+        self.history = History(self.project)  # undo / redo
         self.path = None
         self.dirty = False
         self.selection = None
@@ -451,6 +457,16 @@ class App(tk.Tk):
         fm.add_separator()
         fm.add_command(label="Exit", command=self.on_close)
         m.add_cascade(label="File", menu=fm)
+
+        edm = tk.Menu(m, tearoff=0)
+        edm.add_command(label="Undo", accelerator="Ctrl+Z", command=self.undo)
+        edm.add_command(label="Redo", accelerator="Ctrl+Y", command=self.redo)
+        edm.add_separator()
+        edm.add_command(label="Lock all rooms", command=lambda: self.lock_rooms(True))
+        edm.add_command(label="Unlock everything", command=lambda: self.lock_rooms(False))
+        edm.add_separator()
+        edm.add_command(label="Delete", accelerator="Del", command=self.delete_selected)
+        m.add_cascade(label="Edit", menu=edm)
 
         em = tk.Menu(m, tearoff=0)
         em.add_command(label="Build FiveM resource folder...", accelerator="Ctrl+B",
@@ -521,6 +537,9 @@ class App(tk.Tk):
     def _build_layout(self):
         bar = ttk.Frame(self, padding=(6, 4))
         bar.pack(side="top", fill="x")
+        ttk.Button(bar, text="Undo", width=6, command=self.undo).pack(side="left", padx=(0, 2))
+        ttk.Button(bar, text="Redo", width=6, command=self.redo).pack(side="left", padx=(0, 2))
+        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
         self.tool_var = tk.StringVar(value="select")
         for key, label in TOOLS:
             ttk.Radiobutton(bar, text=label, value=key, variable=self.tool_var,
@@ -601,6 +620,9 @@ class App(tk.Tk):
         self.status.pack(side="bottom", fill="x")
 
     def _bind_keys(self):
+        self.bind_all("<Control-z>", lambda e: None if self._typing() else self.undo())
+        self.bind_all("<Control-y>", lambda e: None if self._typing() else self.redo())
+        self.bind_all("<Control-Z>", lambda e: None if self._typing() else self.redo())  # Ctrl+Shift+Z
         self.bind_all("<Control-s>", lambda e: self.save())
         self.bind_all("<Control-o>", lambda e: self.open_dialog())
         self.bind_all("<Control-n>", lambda e: self.new_project())
@@ -658,10 +680,51 @@ class App(tk.Tk):
         self._send_selection()
 
     def changed(self):
+        self.history.record(self.project)  # a step to undo
         self.dirty = True
         self._update_title()
         self.refresh()
         self._schedule_live_update()
+
+    # ------------------------------------------------------------ undo
+    def undo(self):
+        self._go_back(self.history.undo(), "Nothing to undo.", "Undone.")
+
+    def redo(self):
+        self._go_back(self.history.redo(), "Nothing to redo.", "Redone.")
+
+    def _go_back(self, project, nothing, done):
+        """Shows a project from the history, keeping what was selected."""
+        if project is None:
+            self.set_status(nothing)
+            return
+        sel_id = getattr(self.selection, "id", None)
+        self.project = project
+        self.selection = None
+        if sel_id is not None:
+            for obj in project.rooms + project.portals + project.openings + project.entities:
+                if obj.id == sel_id:
+                    self.selection = obj
+        self.props.obj = "unset"
+        self.select(self.selection)
+        self.dirty = self.history.dirty
+        self._update_title()
+        self.refresh()
+        self._schedule_live_update()
+        self.set_status(done)
+
+    def lock_rooms(self, lock=True):
+        """Locks every room (or unlocks everything)."""
+        p = self.project
+        for obj in p.rooms if lock else p.rooms + p.portals + p.openings + p.entities:
+            obj.locked = lock
+        if lock and isinstance(self.selection, Room):
+            self.selection = None
+        self.props.obj = "unset"
+        self.select(self.selection)
+        self.changed()
+        self.set_status("Rooms locked: they can't be dragged or resized. Click one and untick "
+                        "Locked to move it again." if lock else "Everything unlocked.")
 
     def refresh(self):
         self.redraw_views()
@@ -699,6 +762,8 @@ class App(tk.Tk):
                     text = f"P{i}: {p.room_label(obj.room_from)} ↔ {p.room_label(obj.room_to)}"
                 else:
                     text = fmt(obj)
+                if obj.locked:
+                    text = "[locked]  " + text
                 iid = t.insert(g, "end", text=text)
                 self._outline_objs[iid] = obj
 
@@ -761,6 +826,7 @@ class App(tk.Tk):
     def _set_project(self, project, path=None):
         converted = walls.doors_to_openings(project)  # wall types' own doors, from before openings
         self.project = project
+        self.history.reset(project, saved=not converted)  # undo starts here
         self.path = path
         self.dirty = bool(converted)
         self.selection = None
@@ -832,6 +898,7 @@ class App(tk.Tk):
         except OSError as ex:
             messagebox.showerror(APP_NAME, f"Couldn't save:\n{ex}")
             return False
+        self.history.mark_saved()
         self.dirty = False
         self._update_title()
         self.set_status(f"Saved {self.path}")
@@ -1539,6 +1606,7 @@ class App(tk.Tk):
                     warns.append(f"Placement not imported: {ex}")
         self._set_project(project)
         self.dirty = True
+        self.history.saved = None  # imported, never saved
         self._update_title()
         if warns:
             messagebox.showwarning(APP_NAME, "Imported with notes:\n\n"
