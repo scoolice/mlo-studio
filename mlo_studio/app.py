@@ -6,9 +6,9 @@ import os
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, example_project
+from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, UNLISTED, example_project
 from .canvas import PlanCanvas
-from .xmlgen import build_ytyp, build_ymap, ymap_name
+from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
 from . import cwconvert
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO
@@ -74,6 +74,9 @@ class PropsPanel(ttk.Frame):
             sets = [("(none - always shown)", "")] + [(s.name, s.name) for s in p.entity_sets]
             rooms = ([("(auto - by position)", "auto"), (p.room_label(LIMBO), LIMBO)]
                      + [(r.name, r.id) for r in p.rooms])
+            if obj.room == UNLISTED:  # imported doors etc. that belong to no room
+                label = "(no room - on a portal)" if p.entity_portal(obj) else "(no room)"
+                rooms.insert(0, (label, UNLISTED))
             return "Entity", "entity", [
                 ("Model (archetype)", "archetype", "str", None),
                 ("X", "x", "float", None), ("Y", "y", "float", None),
@@ -669,7 +672,7 @@ class App(tk.Tk):
         if self._blocking_errors():
             return
         p = self.project
-        name = f"{p.name}.ytyp.xml" if kind == "ytyp" else f"{ymap_name(p)}.ymap.xml"
+        name = f"{ytyp_name(p)}.ytyp.xml" if kind == "ytyp" else f"{ymap_name(p)}.ymap.xml"
         path = filedialog.asksaveasfilename(title=f"Export {kind}", initialfile=name,
                                             defaultextension=".xml",
                                             filetypes=[("CodeWalker XML", "*.xml")])

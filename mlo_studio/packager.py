@@ -6,7 +6,7 @@ import shutil
 
 from . import cwconvert
 from .model import Project
-from .xmlgen import build_ytyp, build_ymap, ymap_name
+from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 
 CONVERTED_PREFIX = "converted to binary with CodeWalker"
 STREAM_EXTS = {".ydr", ".ybn", ".ytd", ".ydd", ".yft", ".ycd", ".ytyp", ".ymap"}
@@ -23,23 +23,29 @@ version '1.0.0'
 
 this_is_a_map 'yes'
 
-data_file 'DLC_ITYP_REQUEST' 'stream/{p.name}.ytyp'
+data_file 'DLC_ITYP_REQUEST' 'stream/{ytyp_name(p)}.ytyp'
 """
 
 
-CONVERT_MANUAL = """FiveM can only stream the *binary* .ytyp and .ymap files, so the two XML
-files in xml_source/ must be converted once with CodeWalker:
+CONVERT_MANUAL = """FiveM can only stream *binary* files, so the XML in xml_source/ must be
+converted once with CodeWalker:
 
  1. Open CodeWalker -> Tools -> RPF Explorer.
- 2. Choose "Import XML" (File menu or right-click) and select
-    xml_source/{ytyp}.ytyp.xml  -> save the result as stream/{ytyp}.ytyp
- 3. Do the same for xml_source/{ymap}.ymap.xml -> stream/{ymap}.ymap
-    (Tip: set your CodeWalker folder in MLO Studio -> Tools and the build
-    does steps 1-3 for you.)"""
+ 2. Choose "Import XML" (File menu or right-click) and convert each file:
+{files}
+ 3. (Tip: set your CodeWalker folder in MLO Studio -> Tools and the build
+    does steps 1-2 for you.)"""
 
 CONVERT_DONE = """ 1-3. Done for you: MLO Studio converted xml_source/ into
-    stream/{ytyp}.ytyp and stream/{ymap}.ymap with CodeWalker.
-    The XML is kept so you can open it in CodeWalker if you want to."""
+{files}
+    with CodeWalker. The XML is kept so you can open it in CodeWalker."""
+
+IMPORTED_NOTE = """
+This interior was imported from an existing .ytyp, so MLO Studio wrote only
+the .ytyp (with the original file name, so it replaces the original). It did
+NOT write a placement .ymap: the original one (or, for Rockstar interiors,
+the game) already places it. A second one would place it twice.
+"""
 
 NEXT_STEPS = """NEXT STEPS - turning this into a working interior
 ===================================================
@@ -78,12 +84,18 @@ def build_resource(p: Project, out_dir: str,
         fh.write(fxmanifest(p))
     log.append("wrote fxmanifest.lua")
 
-    xml_paths = [os.path.join(xml_dir, f"{p.name}.ytyp.xml"),
-                 os.path.join(xml_dir, f"{ymap_name(p)}.ymap.xml")]
-    for path, text in zip(xml_paths, (build_ytyp(p), build_ymap(p))):
-        with open(path, "w", encoding="utf-8") as fh:
+    outputs = [(f"{ytyp_name(p)}.ytyp", build_ytyp(p))]
+    if not p.imported:
+        outputs.append((f"{ymap_name(p)}.ymap", build_ymap(p)))
+    xml_paths = []
+    for fn, text in outputs:
+        xml_paths.append(os.path.join(xml_dir, fn + ".xml"))
+        with open(xml_paths[-1], "w", encoding="utf-8") as fh:
             fh.write(text)
-    log.append(f"wrote xml_source/{p.name}.ytyp.xml and {ymap_name(p)}.ymap.xml")
+    log.append("wrote " + " and ".join(f"xml_source/{fn}.xml" for fn, _ in outputs))
+    if p.imported:
+        log.append("no placement .ymap written: the original one already places this "
+                   "interior (see NEXT_STEPS.txt)")
 
     copied = 0
     seen = {}
@@ -114,14 +126,18 @@ def build_resource(p: Project, out_dir: str,
             log.append(f"CODEWALKER CONVERSION FAILED ({ex}) - convert the XML by hand, "
                        "see NEXT_STEPS.txt")
     if not converted:
-        stale = [fn for fn in (f"{p.name}.ytyp", f"{ymap_name(p)}.ymap")
-                 if os.path.isfile(os.path.join(stream, fn))]
+        stale = [fn for fn, _ in outputs if os.path.isfile(os.path.join(stream, fn))]
         if stale:
             log.append(f"WARNING: stream/{' and stream/'.join(stale)} are from an earlier "
                        "build and don't include this build's changes. Convert the new XML.")
 
-    fmt = dict(ytyp=p.name, ymap=ymap_name(p), name=p.name, res=p.resource_name)
+    if converted:
+        convert = CONVERT_DONE.format(files="\n".join(f"    stream/{fn}" for fn, _ in outputs))
+    else:
+        convert = CONVERT_MANUAL.format(files="\n".join(
+            f"      xml_source/{fn}.xml -> save as stream/{fn}" for fn, _ in outputs))
+    if p.imported:
+        convert += "\n" + IMPORTED_NOTE
     with open(os.path.join(root, "NEXT_STEPS.txt"), "w", encoding="utf-8") as fh:
-        fh.write(NEXT_STEPS.format(convert=(CONVERT_DONE if converted else CONVERT_MANUAL)
-                                   .format(**fmt), **fmt))
+        fh.write(NEXT_STEPS.format(convert=convert, name=p.name, res=p.resource_name))
     return root, log

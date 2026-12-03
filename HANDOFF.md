@@ -41,7 +41,8 @@ Built and working:
   project panel (click empty space in the planner).
 - **Docs**: `README.md`, `INSTALL.txt`, the in-app beginner guide
   `mlo_studio/GUIDE.md` (F1), and the map help text (`MAP_HELP` in `app.py`).
-- **Tests**: 55 unittest tests for the non-UI modules, all passing (2 need CodeWalker).
+- **Tests**: 69 unittest tests for the non-UI modules, all passing. 3 need CodeWalker,
+  and 1 needs `MLO_STUDIO_VANILLA_DIR`.
 
 ## Direction: full MLO builder (decided Dec 2 2026)
 
@@ -119,6 +120,48 @@ when CodeWalker is found, or when `MLO_STUDIO_CODEWALKER` points to it.
 Gotchas: PowerShell 5.1 can't call generic methods
 (`GetFile[T]`), so use `ExtractFile` + `Load(bytes, entry)`. Use
 `UnsafeLoadFrom`, because the DLL comes from a downloaded zip.
+
+## Lossless editing of existing MLOs (Dec 3 2026)
+
+The owner wants to edit existing MLOs (Rockstar's and other people's, but not
+escrow-protected ones), not just create new ones. Design:
+
+- Imported Room/Portal/Entity/EntitySet keep their original XML in `.raw` and
+  their editable values at import time in `.orig`. `xmlgen.build_mlo_element`
+  patches the raw element and rewrites a field only when its value differs
+  from `.orig`. Unchanged float text (9 significant digits, `NaN` corner `w`,
+  `3.40282347E+38` limbo boxes) is kept exactly.
+- Fields that point at other items by index are always recomputed:
+  room/portal `attachedObjects`, set `locations`, `portalCount` and
+  `roomFrom`/`roomTo`.
+- `Project.mlo_raw` holds the MLO header (its lists emptied, timecycle
+  modifiers kept). `limbo_raw` holds room 0. `file_raw` holds the whole
+  CMapTypes with a `MloStudioSlot` where the MLO goes, so other archetypes
+  and MLOs in the file survive. `ytyp_name` keeps the source file name.
+- Doors: `Portal.attached` is an ordered list of entity ids. Vanilla often
+  lists them out of order (e.g. "222 221"), and those entities are in no
+  room's list. `UNLISTED` marks entities in no list at all.
+- Imported entity rooms are pinned (never "auto"), because vanilla room
+  boxes overlap.
+- Changing the heading of a tilted entity rotates the original quaternion
+  about Z, so the tilt is kept.
+- Validation: errors on imported items that haven't been edited become
+  warnings ("already like this in the original file"), and the original MLO
+  name (even `hash_...`) is accepted.
+- Packager: imported projects write only the .ytyp (original name, no ymap).
+
+Gate: `tests/test_lossless.py` (hand-written fixture, exact tree equality,
+plus edit tests). Optional checks run when available: CodeWalker binary
+equality, and every MLO in `MLO_STUDIO_VANILLA_DIR` (a folder of CodeWalker
+.ytyp.xml exports; Rockstar files are never committed). The 91 vanilla MLOs
+from 60 base-game ytyps all pass, and give byte-identical binaries through
+CodeWalker. CodeWalker itself is a fixed point on those files
+(XML -> binary -> XML gives the same text).
+
+Not done yet: opening binary .ytyp / game RPFs directly, real names instead
+of `hash_...` (needs CodeWalker's name index), editing horizontal portals,
+tilt, extensions and timecycle modifiers in the UI, and a lossless ymap
+round trip (placement ymaps are read, not rewritten).
 
 ## Previously unverified (kept for history)
 
@@ -200,7 +243,7 @@ tests/                  test_core.py, test_cwbridge.py (stdlib unittest)
 
 ```
 python run.py                              # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v    # 55 tests, should all pass
+python -m unittest discover -s tests -v    # 69 tests, should all pass
 ```
 
 To try out exports: File > Open example project, then Export > Build FiveM

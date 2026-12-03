@@ -71,7 +71,9 @@ class RoundTrip(Base):
             self.assertEqual(a.entity_set, b.entity_set)
             self.assertEqual(self.p.room_label(self.p.entity_room_id(a)),
                              self.src.room_label(self.src.entity_room_id(b)))
-            self.assertEqual(a.room, "auto")
+            # Imported rooms are pinned so resizing a room can't move props.
+            self.assertEqual(a.room, self.p.entity_room_id(a))
+            self.assertNotEqual(a.room, "auto")
         self.assertEqual([s.name for s in self.p.entity_sets], ["stock_full"])
 
     def test_explicit_room_kept(self):

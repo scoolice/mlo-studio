@@ -193,6 +193,24 @@ Change something? Edit in Blender or MLO Studio, rebuild, convert again, and
 restart the resource (type "restart my_shop" in the server console). A full
 client restart is sometimes needed for interior changes to show.
 
+## Editing an interior that already exists
+
+You can also open someone else's interior, or one of Rockstar's, and change it:
+
+1. In CodeWalker, export the interior's .ytyp to XML (RPF Explorer,
+   right-click the file, Export XML).
+2. In MLO Studio use File > Import MLO from CodeWalker and pick that file.
+   If the file holds several interiors, choose one.
+3. Make your changes and build as usual.
+
+Anything you don't touch is kept exactly as it was. MLO Studio only rewrites
+what you change. A few things show as warnings rather than errors, because
+they were already like that in the original file.
+
+The build writes the .ytyp with its original file name, so it replaces the
+original when your resource is loaded. It doesn't write a placement .ymap,
+because the original one already places the interior.
+
 ## Troubleshooting
 
 The interior is invisible, or rooms vanish when I look away

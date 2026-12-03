@@ -46,6 +46,21 @@ for the beginner guide, which is also in `mlo_studio/GUIDE.md`.
   collisions, oversized assets, unconverted XML, manifest mistakes and
   duplicate files.
 
+## Editing existing interiors
+
+File → Import MLO from CodeWalker opens an existing interior from a CodeWalker
+`.ytyp.xml`, whether it's one of Rockstar's or someone else's (not
+escrow-protected ones). Exporting it without changes gives a file identical
+to the original. This was checked on 91 Rockstar interiors: CodeWalker turns
+the original and the export into the same bytes. When you edit, only what you
+changed is rewritten. Everything MLO Studio doesn't edit is kept as it was:
+tilted props, scale, prop extensions such as lights and ladders, doors
+attached to portals, timecycle modifier boxes, the other archetypes in the
+same file, and the exact numbers.
+
+For imported interiors, the build writes the `.ytyp` with its original file
+name and no placement `.ymap`, because the original placement already exists.
+
 ## Project files
 
 Projects save as `*.mlo.json`, a plain JSON file you can read and keep in git:
@@ -78,6 +93,9 @@ interior's origin is 0,0,0. A room id of `""` means outside/limbo.
   an angled building needs its rooms modelled square to the interior's axes.
   You can still rotate the whole interior with the project heading.
 - Rotation is heading-only, around Z, for both the interior and its entities.
+  Imported tilted props keep their tilt; only their heading can be edited.
+- Floor and ceiling portals (stairwells) in imported interiors are kept exactly,
+  but they show as flat lines and their shape can't be edited.
 - FiveM streams binary files only. Without automatic conversion (no
   CodeWalker, or not on Windows), the generated XML must be imported into
   CodeWalker once and saved as .ytyp/.ymap. `NEXT_STEPS.txt` explains how.

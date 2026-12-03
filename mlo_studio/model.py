@@ -13,6 +13,12 @@ import uuid
 from dataclasses import dataclass, field, asdict
 
 LIMBO = ""  # room id used for "outside / limbo" (room index 0 in the ytyp)
+UNLISTED = "unlisted"  # entity in no room's list (only seen in imported files)
+
+# Imported objects keep their original CodeWalker XML in `raw` and the values of
+# their editable fields at import time in `orig`. Export rewrites only the
+# fields that changed since import, so anything MLO Studio doesn't model
+# (extensions, tilt, scale, guids, exact float text...) survives unchanged.
 
 PROJECT_VERSION = 1
 
@@ -34,6 +40,8 @@ class Room:
     flags: int = 0
     floor_id: int = 0
     id: str = field(default_factory=new_id)
+    raw: str = ""
+    orig: dict = field(default_factory=dict)
 
     def normalize(self) -> None:
         if self.x1 > self.x2:
@@ -79,7 +87,10 @@ class Portal:
     room_to: str = LIMBO
     flags: int = 0
     flip: bool = False       # reverse the automatic facing (see Project.portal_corners)
+    attached: list = field(default_factory=list)  # entity ids (doors...), in file order
     id: str = field(default_factory=new_id)
+    raw: str = ""
+    orig: dict = field(default_factory=dict)
 
     @property
     def length(self) -> float:
@@ -113,14 +124,19 @@ class Entity:
     lod_dist: float = 100.0
     flags: int = 1572864
     entity_set: str = ""       # name of entity set, "" = always present
-    room: str = "auto"         # "auto", LIMBO, or a room id
+    room: str = "auto"         # "auto", LIMBO, UNLISTED or a room id (unused when
+                               # the entity is in a Portal.attached list)
     id: str = field(default_factory=new_id)
+    raw: str = ""
+    orig: dict = field(default_factory=dict)
 
 
 @dataclass
 class EntitySet:
     name: str
     default_on: bool = False
+    raw: str = ""
+    orig: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -143,6 +159,16 @@ class Project:
     portals: list = field(default_factory=list)
     entities: list = field(default_factory=list)
     entity_sets: list = field(default_factory=list)
+    # Set when imported from an existing .ytyp (see the note at the top).
+    ytyp_name: str = ""                  # output .ytyp file name, "" = MLO name
+    mlo_raw: str = ""                    # the CMloArchetypeDef, its item lists emptied
+    mlo_orig: dict = field(default_factory=dict)
+    limbo_raw: str = ""                  # room 0 as imported
+    file_raw: str = ""                   # the whole CMapTypes, MLO replaced by a slot
+
+    @property
+    def imported(self) -> bool:
+        return bool(self.mlo_raw)
 
     # ---- lookups -------------------------------------------------------
     def room_by_id(self, rid: str):
@@ -174,7 +200,13 @@ class Project:
             return None
         return min(hits, key=lambda r: r.width * r.depth)
 
+    def entity_portal(self, e: Entity):
+        """The portal this entity is attached to (doors), or None."""
+        return next((pt for pt in self.portals if e.id in pt.attached), None)
+
     def entity_room_id(self, e: Entity) -> str:
+        if e.room == UNLISTED or self.entity_portal(e):
+            return LIMBO
         if e.room != "auto":
             return e.room if (e.room == LIMBO or self.room_by_id(e.room)) else LIMBO
         r = self.room_at(e.x, e.y, e.z)
@@ -252,6 +284,10 @@ class Project:
             for e in self.entities:
                 if e.room == obj.id:
                     e.room = "auto"
+        if isinstance(obj, Entity):
+            for pt in self.portals:
+                if obj.id in pt.attached:
+                    pt.attached.remove(obj.id)
 
     def bounds(self):
         """Union of all room bounds (MLO space)."""

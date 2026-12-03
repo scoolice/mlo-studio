@@ -5,7 +5,8 @@ import os
 import re
 from dataclasses import dataclass
 
-from .model import Project, LIMBO
+from .model import Project, Room, Portal, Entity, LIMBO, UNLISTED
+from .cwbridge import room_values, portal_values, entity_values
 
 ERROR, WARN, INFO = "error", "warning", "info"
 NAME_RE = re.compile(r"^[a-z0-9_]+$")
@@ -29,12 +30,36 @@ def _overlap(a, b) -> float:
     return dx * dy * dz if dx > 0 and dy > 0 and dz > 0 else 0.0
 
 
+def _unedited_import(obj) -> bool:
+    """True for an imported room/portal/entity that hasn't been changed."""
+    values = {Room: room_values, Portal: portal_values, Entity: entity_values}.get(type(obj))
+    return bool(values and getattr(obj, "raw", "") and values(obj) == obj.orig)
+
+
 def validate_project(p: Project) -> list[Issue]:
+    out = _validate(p)
+    # Imported interiors (Rockstar's included) often break our beginner rules.
+    # Problems on parts you haven't touched were already in the original file,
+    # so they shouldn't block a build.
+    unedited_portals = p.imported and all(_unedited_import(pt) for pt in p.portals)
+    for i in out:
+        if i.severity == ERROR and (_unedited_import(i.obj) or
+                                    (i.obj is None and "No portal leads outside" in i.message
+                                     and unedited_portals)):
+            i.severity = WARN
+            i.hint = ((i.hint + " ") if i.hint else "") + "It was already like this in the original file."
+    return out
+
+
+def _validate(p: Project) -> list[Issue]:
     out: list[Issue] = []
     add = lambda *a, **k: out.append(Issue(*a, **k))
 
     # --- names ---
-    for label, val in (("MLO name", p.name), ("Resource name", p.resource_name)):
+    names = [("Resource name", p.resource_name)]
+    if not (p.imported and p.name == p.mlo_orig.get("name")):
+        names.insert(0, ("MLO name", p.name))  # an imported name (even hash_...) is kept
+    for label, val in names:
         if not val:
             add(ERROR, f"{label} is empty.")
         elif not NAME_RE.match(val):
@@ -107,7 +132,9 @@ def validate_project(p: Project) -> list[Issue]:
             add(WARN, f"Entity model '{e.archetype}' should be lowercase a-z, 0-9, _.", e)
         if e.entity_set and e.entity_set not in set_names:
             add(ERROR, f"Entity '{e.archetype}' uses missing entity set '{e.entity_set}'.", e)
-        if p.entity_room_id(e) == LIMBO:
+        if e.room == UNLISTED or p.entity_portal(e):
+            pass  # deliberately in no room (imported doors etc.)
+        elif p.entity_room_id(e) == LIMBO:
             add(WARN, f"Entity '{e.archetype}' is not inside any room.", e,
                 hint="It goes into limbo and only shows when viewed from outside. "
                      "Check its Z height too.")

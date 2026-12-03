@@ -7,10 +7,12 @@ saved as binary. See GUIDE.md.
 from __future__ import annotations
 
 import math
+import xml.etree.ElementTree as ET
 import zlib
 from xml.sax.saxutils import escape
 
-from .model import Project, Entity, LIMBO, heading_quat
+from .cwbridge import MLO_SLOT, entity_values, portal_values, room_values
+from .model import Project, Entity, Room, Portal, UNLISTED, heading_quat
 
 
 def f(v: float) -> str:
@@ -54,22 +56,6 @@ class _W:
             s += f' w="{f(w)}"'
         self.lines.append(f"{self._pad()}<{tag} {s}/>")
 
-    def int_array(self, tag, values):
-        if not values:
-            self.empty(tag)
-            return
-        self.open(tag, 'content="int_array"')
-        for v in values:
-            self.lines.append(f"{self._pad()}{int(v)}")
-        self.close(tag)
-
-    def vec4_items(self, tag, points):
-        # CodeWalker reads portal corners as Vector4 <Item>s, not a vector3_array.
-        self.open(tag)
-        for x, y, z in points:
-            self.lines.append(f"{self._pad()}<Item>{f(x)}, {f(y)}, {f(z)}, {f(0.0)}</Item>")
-        self.close(tag)
-
     def result(self) -> str:
         return "\n".join(self.lines) + "\n"
 
@@ -79,159 +65,279 @@ def stable_guid(seed: str) -> int:
     return zlib.crc32(seed.encode()) or 1
 
 
-def _entity_def(w: _W, e: Entity, item_type="CEntityDef"):
-    # Entities inside an MLO archetype store the inverse (conjugate)
-    # rotation, like regular ymap entities.
-    qx, qy, qz, qw = heading_quat(e.heading)
-    w.open("Item", f'type="{item_type}"')
-    w.text("archetypeName", e.archetype)
-    w.val("flags", e.flags)
-    w.val("guid", stable_guid(e.id))
-    w.vec("position", e.x, e.y, e.z)
-    w.vec("rotation", -qx, -qy, -qz, qw)
-    w.val("scaleXY", 1.0)
-    w.val("scaleZ", 1.0)
-    w.val("parentIndex", -1)
-    w.val("lodDist", float(e.lod_dist))
-    w.val("childLodDist", 0.0)
-    w.text("lodLevel", "LODTYPES_DEPTH_ORPHANHD")  # all 14k vanilla MLO entities
-    w.val("numChildren", 0)
-    w.text("priorityLevel", "PRI_REQUIRED")
-    w.empty("extensions")
-    w.val("ambientOcclusionMultiplier", 255)
-    w.val("artificialAmbientOcclusion", 255)
-    w.val("tintValue", 0)
-    w.close("Item")
+# ---------------------------------------------------------------- ytyp
+# Built with ElementTree so imported items can be patched in place: their
+# original XML (Project/Room/... .raw) is kept and only fields that changed
+# since import (.orig) are rewritten. Index fields that point at other items
+# (attachedObjects, locations, portalCount, roomFrom/roomTo) are always
+# recomputed, because adding or deleting items shifts them.
+
+def _el(parent, tag, text=None, **attrs):
+    e = ET.SubElement(parent, tag, {k: str(v) for k, v in attrs.items()})
+    if text not in (None, ""):
+        e.text = str(text)
+    return e
+
+
+def _num(v) -> str:
+    return f(v) if isinstance(v, float) else str(v)
+
+
+def _child(el, tag):
+    c = el.find(tag)
+    return c if c is not None else ET.SubElement(el, tag)
+
+
+def _set_val(el, tag, v):
+    _child(el, tag).set("value", _num(v))
+
+
+def _set_text(el, tag, text):
+    c = _child(el, tag)
+    c.text = str(text) if text not in (None, "") else None
+
+
+def _set_vec(el, tag, *xyzw):
+    c = _child(el, tag)
+    for k, v in zip("xyzw", xyzw):
+        c.set(k, f(v))
+
+
+def _set_ints(el, tag, values):
+    c = _child(el, tag)
+    c.attrib.pop("content", None)
+    c.text = " ".join(str(int(v)) for v in values) or None
+
+
+def _set_corners(el, corners):
+    c = _child(el, "corners")
+    for k in list(c):
+        c.remove(k)
+    c.text = None
+    for x, y, z in corners:
+        _el(c, "Item", f"{f(x)}, {f(y)}, {f(z)}, {f(0.0)}")
+
+
+def _changed(obj, values: dict, keys) -> bool:
+    return not obj.raw or any(values[k] != obj.orig.get(k) for k in keys)
+
+
+def _new_entity_el(e: Entity) -> ET.Element:
+    el = ET.Element("Item", {"type": "CEntityDef"})
+    _el(el, "archetypeName", e.archetype)
+    _el(el, "flags", value=e.flags)
+    _el(el, "guid", value=stable_guid(e.id))
+    _el(el, "position")
+    _el(el, "rotation")
+    _el(el, "scaleXY", value=f(1.0))
+    _el(el, "scaleZ", value=f(1.0))
+    _el(el, "parentIndex", value=-1)
+    _el(el, "lodDist")
+    _el(el, "childLodDist", value=f(0.0))
+    _el(el, "lodLevel", "LODTYPES_DEPTH_ORPHANHD")  # all 14k vanilla MLO entities
+    _el(el, "numChildren", value=0)
+    _el(el, "priorityLevel", "PRI_REQUIRED")
+    _el(el, "extensions")
+    _el(el, "ambientOcclusionMultiplier", value=255)
+    _el(el, "artificialAmbientOcclusion", value=255)
+    _el(el, "tintValue", value=0)
+    return el
+
+
+def _quat_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz)
+
+
+def _entity_el(e: Entity) -> ET.Element:
+    el = ET.fromstring(e.raw) if e.raw else _new_entity_el(e)
+    v = entity_values(e)
+    if _changed(e, v, ("archetype",)):
+        _set_text(el, "archetypeName", e.archetype)
+    if _changed(e, v, ("flags",)):
+        _set_val(el, "flags", e.flags)
+    if _changed(e, v, ("x", "y", "z")):
+        _set_vec(el, "position", e.x, e.y, e.z)
+    if _changed(e, v, ("heading",)):
+        # Entities inside an MLO store the inverse (conjugate) rotation.
+        rot = el.find("rotation")
+        if e.raw and rot is not None and rot.get("w") is not None:
+            # Turn the original about Z by the change, keeping any tilt.
+            s = tuple(float(rot.get(k, 0)) for k in "xyzw")
+            delta = heading_quat(e.heading - e.orig["heading"])
+            x, y, z, w = _quat_mul(delta, (-s[0], -s[1], -s[2], s[3]))
+        else:
+            x, y, z, w = heading_quat(e.heading)
+        _set_vec(el, "rotation", -x, -y, -z, w)
+    if _changed(e, v, ("lod_dist",)):
+        _set_val(el, "lodDist", float(e.lod_dist))
+    return el
+
+
+def _new_room_el(name) -> ET.Element:
+    el = ET.Element("Item")
+    _el(el, "name", name)
+    _el(el, "bbMin", x=f(0.0), y=f(0.0), z=f(0.0))
+    _el(el, "bbMax", x=f(0.0), y=f(0.0), z=f(0.0))
+    _el(el, "blend", value=f(1.0))
+    _el(el, "timecycleName")
+    _el(el, "secondaryTimecycleName")
+    _el(el, "flags", value=0)
+    _el(el, "portalCount", value=0)
+    _el(el, "floorId", value=0)
+    _el(el, "exteriorVisibiltyDepth", value=-1)  # (sic) GTA's own spelling
+    _el(el, "attachedObjects")
+    return el
+
+
+def _room_el(r: Room) -> ET.Element:
+    el = ET.fromstring(r.raw) if r.raw else _new_room_el(r.name)
+    v = room_values(r)
+    if _changed(r, v, ("name",)):
+        _set_text(el, "name", r.name)
+    lo, hi = r.bounds()
+    if not r.raw or lo != tuple(r.orig[k] for k in ("x1", "y1", "z1")):
+        _set_vec(el, "bbMin", *lo)
+    if not r.raw or hi != tuple(r.orig[k] for k in ("x2", "y2", "z2")):
+        _set_vec(el, "bbMax", *hi)
+    if _changed(r, v, ("timecycle",)):
+        _set_text(el, "timecycleName", r.timecycle)
+    if _changed(r, v, ("flags",)):
+        _set_val(el, "flags", r.flags)
+    if _changed(r, v, ("floor_id",)):
+        _set_val(el, "floorId", r.floor_id)
+    return el
+
+
+def _portal_el(p: Project, pt: Portal) -> ET.Element:
+    if pt.raw:
+        el = ET.fromstring(pt.raw)
+    else:
+        el = ET.Element("Item")
+        for tag in ("roomFrom", "roomTo", "flags", "mirrorPriority", "opacity",
+                    "audioOcclusion"):
+            _el(el, tag, value=0)
+        _el(el, "corners")
+        _el(el, "attachedObjects")
+    v = portal_values(pt)
+    if _changed(pt, v, ("x1", "y1", "x2", "y2", "z1", "z2", "flip")):
+        _set_corners(el, p.portal_corners(pt))
+    if _changed(pt, v, ("flags",)):
+        _set_val(el, "flags", pt.flags)
+    return el
+
+
+def _new_mlo_el(p: Project) -> ET.Element:
+    (bx1, by1, bz1), (bx2, by2, bz2) = p.bounds()
+    el = ET.Element("Item", {"type": "CMloArchetypeDef"})
+    _el(el, "lodDist", value=f(float(p.lod_dist)))
+    _el(el, "flags", value=0)
+    _el(el, "specialAttribute", value=0)
+    _el(el, "bbMin", x=f(bx1), y=f(by1), z=f(bz1))
+    _el(el, "bbMax", x=f(bx2), y=f(by2), z=f(bz2))
+    _el(el, "bsCentre", x=f((bx1 + bx2) / 2), y=f((by1 + by2) / 2), z=f((bz1 + bz2) / 2))
+    _el(el, "bsRadius", value=f(math.dist((bx1, by1, bz1), (bx2, by2, bz2)) / 2))
+    _el(el, "hdTextureDist", value=f(float(p.lod_dist)))
+    _el(el, "name", p.name)
+    for tag in ("textureDictionary", "clipDictionary", "drawableDictionary",
+                "physicsDictionary"):
+        _el(el, tag)
+    _el(el, "assetType", "ASSET_TYPE_ASSETLESS")  # as every vanilla MLO
+    _el(el, "assetName", p.name)
+    _el(el, "extensions")
+    _el(el, "mloFlags", value=0)
+    for tag in ("entities", "rooms", "portals", "entitySets", "timeCycleModifiers"):
+        _el(el, tag)
+    return el
+
+
+def build_mlo_element(p: Project) -> ET.Element:
+    if p.mlo_raw:
+        mlo = ET.fromstring(p.mlo_raw)
+        if p.name != p.mlo_orig.get("name"):
+            _set_text(mlo, "name", p.name)
+            _set_text(mlo, "assetName", p.name)
+        if p.lod_dist != p.mlo_orig.get("lod_dist"):
+            _set_val(mlo, "lodDist", float(p.lod_dist))
+    else:
+        mlo = _new_mlo_el(p)
+
+    base = [e for e in p.entities if not e.entity_set]
+    index = {e.id: i for i, e in enumerate(base)}
+    on_portal = {eid for pt in p.portals for eid in pt.attached}
+    room_lists = {i: [] for i in range(len(p.rooms) + 1)}
+    for idx, e in enumerate(base):
+        if e.id not in on_portal and e.room != UNLISTED:
+            room_lists[p.room_index(p.entity_room_id(e))].append(idx)
+    written = [p.portal_rooms(pt) for pt in p.portals]
+
+    def portal_count(ri):
+        return sum(1 for rf, rt in written if p.room_index(rf) == ri or p.room_index(rt) == ri)
+
+    ents = _child(mlo, "entities")
+    for e in base:
+        ents.append(_entity_el(e))
+
+    rooms = _child(mlo, "rooms")
+    limbo = ET.fromstring(p.limbo_raw) if p.limbo_raw else _new_room_el("limbo")
+    for i, el in enumerate([limbo] + [_room_el(r) for r in p.rooms]):
+        _set_val(el, "portalCount", portal_count(i))
+        _set_ints(el, "attachedObjects", room_lists[i])
+        rooms.append(el)
+
+    portals = _child(mlo, "portals")
+    for pt, (rf, rt) in zip(p.portals, written):
+        el = _portal_el(p, pt)
+        _set_val(el, "roomFrom", p.room_index(rf))
+        _set_val(el, "roomTo", p.room_index(rt))
+        _set_ints(el, "attachedObjects", [index[i] for i in pt.attached if i in index])
+        portals.append(el)
+
+    sets = _child(mlo, "entitySets")
+    for s in p.entity_sets:
+        el = ET.fromstring(s.raw) if s.raw else ET.Element("Item")
+        if not s.raw or s.name != s.orig.get("name"):
+            _set_text(el, "name", s.name)
+        members = [e for e in p.entities if e.entity_set == s.name]
+        _set_ints(el, "locations", [p.room_index(p.entity_room_id(e)) for e in members])
+        lst = _child(el, "entities")
+        for k in list(lst):
+            lst.remove(k)
+        lst.text = None
+        for e in members:
+            lst.append(_entity_el(e))
+        sets.append(el)
+    return mlo
+
+
+def ytyp_name(p: Project) -> str:
+    """File name (without .ytyp) to write: the source file's name for imports."""
+    return p.ytyp_name or p.name
 
 
 def build_ytyp(p: Project) -> str:
-    (bx1, by1, bz1), (bx2, by2, bz2) = p.bounds()
-    cx, cy, cz = (bx1 + bx2) / 2, (by1 + by2) / 2, (bz1 + bz2) / 2
-    radius = math.dist((bx1, by1, bz1), (bx2, by2, bz2)) / 2
-
-    base_entities = [e for e in p.entities if not e.entity_set]
-    set_names = [s.name for s in p.entity_sets]
-
-    # Which main-list entity indices live in each room (index 0 = limbo).
-    room_entities = {i: [] for i in range(len(p.rooms) + 1)}
-    for idx, e in enumerate(base_entities):
-        room_entities[p.room_index(p.entity_room_id(e))].append(idx)
-
-    def portal_count(ri: int) -> int:
-        return sum(1 for pt in p.portals
-                   if p.room_index(pt.room_from) == ri or p.room_index(pt.room_to) == ri)
-
-    w = _W()
-    w.open("CMapTypes")
-    w.empty("extensions")
-    w.open("archetypes")
-    w.open("Item", 'type="CMloArchetypeDef"')
-    w.val("lodDist", float(p.lod_dist))
-    w.val("flags", 0)
-    w.val("specialAttribute", 0)
-    w.vec("bbMin", bx1, by1, bz1)
-    w.vec("bbMax", bx2, by2, bz2)
-    w.vec("bsCentre", cx, cy, cz)
-    w.val("bsRadius", float(radius))
-    w.val("hdTextureDist", float(p.lod_dist))
-    w.text("name", p.name)
-    w.empty("textureDictionary")
-    w.empty("clipDictionary")
-    w.empty("drawableDictionary")
-    w.empty("physicsDictionary")
-    w.text("assetType", "ASSET_TYPE_ASSETLESS")  # as every vanilla MLO
-    w.text("assetName", p.name)
-    w.empty("extensions")
-    w.val("mloFlags", 0)
-
-    # --- entities ---
-    if base_entities:
-        w.open("entities")
-        for e in base_entities:
-            _entity_def(w, e)
-        w.close("entities")
+    mlo = build_mlo_element(p)
+    if p.file_raw:
+        root = ET.fromstring(p.file_raw)
+        arch = root.find("archetypes")
+        slot = arch.find(MLO_SLOT)
+        arch.insert(list(arch).index(slot), mlo)
+        arch.remove(slot)
     else:
-        w.empty("entities")
-
-    # --- rooms (limbo first) ---
-    w.open("rooms")
-    w.open("Item")
-    w.text("name", "limbo")
-    w.vec("bbMin", 0.0, 0.0, 0.0)
-    w.vec("bbMax", 0.0, 0.0, 0.0)
-    w.val("blend", 1.0)
-    w.empty("timecycleName")
-    w.empty("secondaryTimecycleName")
-    w.val("flags", 0)
-    w.val("portalCount", portal_count(0))
-    w.val("floorId", 0)
-    w.val("exteriorVisibiltyDepth", -1)
-    w.int_array("attachedObjects", room_entities[0])
-    w.close("Item")
-    for i, r in enumerate(p.rooms, start=1):
-        (rx1, ry1, rz1), (rx2, ry2, rz2) = r.bounds()
-        w.open("Item")
-        w.text("name", r.name)
-        w.vec("bbMin", rx1, ry1, rz1)
-        w.vec("bbMax", rx2, ry2, rz2)
-        w.val("blend", 1.0)
-        w.text("timecycleName", r.timecycle)
-        w.empty("secondaryTimecycleName")
-        w.val("flags", r.flags)
-        w.val("portalCount", portal_count(i))
-        w.val("floorId", r.floor_id)
-        w.val("exteriorVisibiltyDepth", -1)  # (sic) GTA's own spelling
-        w.int_array("attachedObjects", room_entities[i])
-        w.close("Item")
-    w.close("rooms")
-
-    # --- portals ---
-    if p.portals:
-        w.open("portals")
-        for pt in p.portals:
-            w.open("Item")
-            rf, rt = p.portal_rooms(pt)
-            w.val("roomFrom", p.room_index(rf))
-            w.val("roomTo", p.room_index(rt))
-            w.val("flags", pt.flags)
-            w.val("mirrorPriority", 0)
-            w.val("opacity", 0)
-            w.val("audioOcclusion", 0)
-            w.vec4_items("corners", p.portal_corners(pt))
-            w.empty("attachedObjects")
-            w.close("Item")
-        w.close("portals")
-    else:
-        w.empty("portals")
-
-    # --- entity sets ---
-    if set_names:
-        w.open("entitySets")
-        for s in p.entity_sets:
-            members = [e for e in p.entities if e.entity_set == s.name]
-            w.open("Item")
-            w.text("name", s.name)
-            w.int_array("locations", [p.room_index(p.entity_room_id(e)) for e in members])
-            if members:
-                w.open("entities")
-                for e in members:
-                    _entity_def(w, e)
-                w.close("entities")
-            else:
-                w.empty("entities")
-            w.close("Item")
-        w.close("entitySets")
-    else:
-        w.empty("entitySets")
-
-    w.empty("timeCycleModifiers")
-    w.close("Item")
-    w.close("archetypes")
-    w.text("name", p.name)
-    w.empty("dependencies")
-    w.empty("compositeEntityTypes")
-    w.close("CMapTypes")
-    return w.result()
+        root = ET.Element("CMapTypes")
+        _el(root, "extensions")
+        _el(_el(root, "archetypes"), "Item")
+        root.find("archetypes").remove(root.find("archetypes/Item"))
+        root.find("archetypes").append(mlo)
+        _el(root, "name", p.name)
+        _el(root, "dependencies")
+        _el(root, "compositeEntityTypes")
+    ET.indent(root, "  ")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
 
 
 def _rotate(x, y, deg):

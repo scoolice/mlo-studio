@@ -1,11 +1,16 @@
 """Bridge to CodeWalker: import .ytyp.xml / .ymap.xml and parse pasted coords."""
 from __future__ import annotations
 
+import copy
 import math
+import os
 import re
 import xml.etree.ElementTree as ET
 
-from .model import Project, Room, Portal, Entity, EntitySet, LIMBO
+from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, UNLISTED
+
+MLO_SLOT = "MloStudioSlot"  # placeholder for the edited MLO inside Project.file_raw
+LISTS = ("entities", "rooms", "portals", "entitySets")
 
 _NUM = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
@@ -104,14 +109,42 @@ def _norm_heading(deg: float) -> float:
 
 
 def _mlo_defs(path):
-    root = ET.parse(path).getroot()
+    return _mlo_defs_in(ET.parse(path).getroot())
+
+
+def _mlo_defs_in(root):
     arch = _child(root, "archetypes")
-    out = []
-    for it in ([] if arch is None else arch):
-        t = it.get("type", "")
-        if t.endswith("CMloArchetypeDef"):
-            out.append(it)
-    return out
+    return [it for it in ([] if arch is None else arch)
+            if it.get("type", "").endswith("CMloArchetypeDef")]
+
+
+def _strip_ws(el):
+    for e in el.iter():
+        if e.text is not None and not e.text.strip() and len(e):
+            e.text = None
+        if e.tail is not None and not e.tail.strip():
+            e.tail = None
+    return el
+
+
+def raw_xml(el) -> str:
+    """Compact original XML of an element (exact attribute/number text kept)."""
+    return ET.tostring(_strip_ws(copy.deepcopy(el)), encoding="unicode")
+
+
+def room_values(r: Room) -> dict:
+    return dict(name=r.name, x1=r.x1, y1=r.y1, z1=r.z1, x2=r.x2, y2=r.y2, z2=r.z2,
+                timecycle=r.timecycle, flags=r.flags, floor_id=r.floor_id)
+
+
+def portal_values(p: Portal) -> dict:
+    return dict(x1=p.x1, y1=p.y1, x2=p.x2, y2=p.y2, z1=p.z1, z2=p.z2, flip=p.flip,
+                flags=p.flags)
+
+
+def entity_values(e: Entity) -> dict:
+    return dict(archetype=e.archetype, x=e.x, y=e.y, z=e.z, heading=e.heading,
+                lod_dist=e.lod_dist, flags=e.flags)
 
 
 # ------------------------------------------------------------------ public API
@@ -120,7 +153,8 @@ def read_mlo_names(path: str) -> list[str]:
 
 
 def import_ytyp(path: str, name: str | None = None):
-    defs = _mlo_defs(path)
+    root = ET.parse(path).getroot()
+    defs = _mlo_defs_in(root)
     if not defs:
         raise ValueError("No MLO archetype (CMloArchetypeDef) found in this file.")
     if name is None:
@@ -132,10 +166,15 @@ def import_ytyp(path: str, name: str | None = None):
 
     warnings: list[str] = []
     aname = _text(d, "name") or "imported_mlo"
-    p = Project(name=aname, resource_name=aname)
+    p = Project(name=aname, resource_name=aname.lower())
     lod = _num(d, "lodDist", 0.0)
     if lod > 0:
         p.lod_dist = lod
+    base = os.path.basename(path)
+    for ext in (".xml", ".ytyp"):
+        if base.lower().endswith(ext):
+            base = base[:-len(ext)]
+    p.ytyp_name = base
 
     # rooms
     room_ids = [LIMBO]
@@ -144,12 +183,14 @@ def import_ytyp(path: str, name: str | None = None):
         for ei in _int_array(it, "attachedObjects"):
             attached.setdefault(ei, ri)
         if ri == 0:
+            p.limbo_raw = raw_xml(it)
             continue
         (x1, y1, z1), (x2, y2, z2) = _vec(it, "bbMin"), _vec(it, "bbMax")
         r = Room(_text(it, "name") or f"room{ri}", x1, y1, x2, y2, z1, z2,
                  _text(it, "timecycleName"), _num(it, "flags", 0, int),
                  _num(it, "floorId", 0, int))
         r.normalize()
+        r.raw, r.orig = raw_xml(it), room_values(r)
         p.rooms.append(r)
         room_ids.append(r.id)
 
@@ -158,6 +199,7 @@ def import_ytyp(path: str, name: str | None = None):
 
     # portals
     flat = 0
+    on_portal: dict[int, Portal] = {}  # entity index -> portal
     for n, it in enumerate(_items(d, "portals"), 1):
         cs = _corners(it)
         if len(cs) < 3:
@@ -176,12 +218,15 @@ def import_ytyp(path: str, name: str | None = None):
         else:
             if sum(i * j for i, j in zip(a, _normal(p.portal_corners(pt)))) < 0:
                 pt.flip = True
+        pt.raw, pt.orig = raw_xml(it), portal_values(pt)
+        pt.attached = _int_array(it, "attachedObjects")  # indices for now, ids below
+        for ei in pt.attached:
+            on_portal.setdefault(ei, pt)
         p.portals.append(pt)
     if flat:
         warnings.append(f"{flat} portal(s) are horizontal (floor/ceiling openings, e.g. "
-                        "stairwells). MLO Studio only edits wall portals, so they import "
-                        "as flat lines with zero height. Redraw them as wall portals, "
-                        "or keep editing this interior in CodeWalker.")
+                        "stairwells). They are kept exactly as they are when you export, "
+                        "but MLO Studio shows them as flat lines and can't edit their shape.")
 
     # entities
     tilted = 0
@@ -193,35 +238,52 @@ def import_ytyp(path: str, name: str | None = None):
         if abs(qx) > 1e-3 or abs(qy) > 1e-3:
             tilted += 1
         h = _norm_heading(math.degrees(2 * math.atan2(-qz, qw)))
-        return Entity(_text(it, "archetypeName"), x, y, z, h,
-                      _num(it, "lodDist", 100.0), _num(it, "flags", 1572864, int))
+        e = Entity(_text(it, "archetypeName"), x, y, z, h,
+                   _num(it, "lodDist", 100.0), _num(it, "flags", 1572864, int))
+        e.raw, e.orig = raw_xml(it), entity_values(e)
+        return e
 
-    def set_room(e, ridx):
-        if ridx is None:
-            return
-        want = rid(ridx)
-        e.room = "auto"
-        if p.entity_room_id(e) != want:
-            e.room = want
-
+    # Rooms are pinned, not "auto": imported room boxes often overlap, and
+    # resizing one must not silently move props into another room.
     for ei, it in enumerate(_items(d, "entities")):
         e = make_entity(it)
+        e.room = rid(attached[ei]) if ei in attached else UNLISTED
         p.entities.append(e)
-        set_room(e, attached.get(ei))
+    for pt in p.portals:
+        pt.attached = [p.entities[i].id for i in pt.attached if 0 <= i < len(p.entities)]
 
     for it in _items(d, "entitySets"):
         sname = _text(it, "name") or f"set{len(p.entity_sets) + 1}"
-        p.entity_sets.append(EntitySet(sname))
+        s = EntitySet(sname)
+        s.raw, s.orig = raw_xml(it), {"name": sname}
+        p.entity_sets.append(s)
         locs = _int_array(it, "locations")
         for i, eit in enumerate(_items(it, "entities")):
             e = make_entity(eit)
             e.entity_set = sname
+            e.room = rid(locs[i]) if i < len(locs) else LIMBO
             p.entities.append(e)
-            set_room(e, locs[i] if i < len(locs) else None)
+
+    # The MLO header (lists emptied) and the rest of the file, for lossless export.
+    mlo = copy.deepcopy(d)
+    for tag in LISTS:
+        c = _child(mlo, tag)
+        if c is not None:
+            for k in list(c):
+                c.remove(k)
+            c.text = None
+    p.mlo_raw = raw_xml(mlo)
+    p.mlo_orig = {"name": p.name, "lod_dist": p.lod_dist}
+    arch = _child(root, "archetypes")
+    idx = list(arch).index(d)
+    arch.remove(d)
+    slot = ET.Element(MLO_SLOT)
+    arch.insert(idx, slot)
+    p.file_raw = raw_xml(root)
 
     if tilted:
-        warnings.append(f"{tilted} entit{'y is' if tilted == 1 else 'ies are'} tilted; "
-                        "only the heading (Z rotation) was kept.")
+        warnings.append(f"{tilted} entit{'y is' if tilted == 1 else 'ies are'} tilted. "
+                        "The tilt is kept, but MLO Studio only edits the heading.")
     return p, warnings
 
 
