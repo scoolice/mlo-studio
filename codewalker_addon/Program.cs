@@ -5,9 +5,12 @@
 // system and no open-source licence, so we never modify or ship its files:
 // they are loaded from the user's own install folder at run time.
 //
-// Today it only opens CodeWalker and flies the camera to a position:
+// MLO Studio starts it with a command, or sends the command to the running
+// copy over a named pipe (see Bridge.cs):
 //   MloStudio.CodeWalker.exe --goto 376.14 329.26 104
-// Next: MLO Studio sends the interior it is editing, and this shows it live.
+//   MloStudio.CodeWalker.exe --view cx cy cz ex ey ez a.ytyp b_milo_.ymap
+//   MloStudio.CodeWalker.exe --embed 1234567   (show inside MLO Studio's 3D pane)
+// Only one copy runs: a second start hands its commands to the first and exits.
 
 using System;
 using System.Configuration;
@@ -34,6 +37,23 @@ namespace MloStudio.CodeWalker
         [STAThread]
         static int Main(string[] args)
         {
+            string command = CommandFromArgs(args);
+            if (command != null && Pipe.TrySend(command))
+                return 0;  // already running: it shows it
+
+            // Only one copy. If another is still starting up (its pipe isn't
+            // open yet), wait for it and hand over the command.
+            var single = new System.Threading.Mutex(true, "MloStudio.CodeWalker.Running", out bool first);
+            if (!first)
+            {
+                for (int i = 0; i < 60 && command != null; i++)
+                {
+                    if (Pipe.TrySend(command)) return 0;
+                    System.Threading.Thread.Sleep(500);
+                }
+                return 0;
+            }
+
             string cw = FindCodeWalker(args);
             if (cw == null)
             {
@@ -52,7 +72,23 @@ namespace MloStudio.CodeWalker
             Log($"CodeWalker: {cw}");
             try { Run(args); }  // separate method: CodeWalker types load only after the resolver is set
             catch (Exception ex) { Log("CRASH " + ex); throw; }
+            GC.KeepAlive(single);  // hold the single-copy lock until CodeWalker closes
             return 0;
+        }
+
+        // --embed hwnd  /  --goto x y z  /  --view cx cy cz ex ey ez files...
+        // -> Bridge command lines, one per line; null if there are none.
+        static string CommandFromArgs(string[] args)
+        {
+            var lines = new System.Collections.Generic.List<string>();
+            foreach (var (flag, name, numbers) in new[] { ("--embed", "embed", 1), ("--goto", "goto", 3), ("--view", "view", 6) })
+            {
+                int i = Array.IndexOf(args, flag);
+                if (i < 0 || i + numbers >= args.Length) continue;
+                var rest = args.Skip(i + 1).TakeWhile(a => !a.StartsWith("--")).ToArray();
+                lines.Add(name + "\t" + string.Join("\t", rest));
+            }
+            return lines.Count > 0 ? string.Join("\n", lines) : null;
         }
 
         static bool IsCodeWalker(string d) => !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "CodeWalker.exe"));
@@ -105,46 +141,16 @@ namespace MloStudio.CodeWalker
             Log($"copied {n} CodeWalker settings; GTAFolder={settings["GTAFolder"]}");
         }
 
-        static SharpDX.Vector3? ParseGoto(string[] args)
-        {
-            int i = Array.IndexOf(args, "--goto");
-            if (i < 0 || i + 3 >= args.Length) return null;
-            var c = CultureInfo.InvariantCulture;
-            return new SharpDX.Vector3(float.Parse(args[i + 1], c), float.Parse(args[i + 2], c), float.Parse(args[i + 3], c));
-        }
-
         static void Run(string[] args)
         {
             CopyCodeWalkerSettings();
             Application.EnableVisualStyles();
             var wf = new global::CodeWalker.WorldForm();
             wf.Text = "CodeWalker + MLO Studio";
-            var target = ParseGoto(args);
-            if (target != null)
-            {
-                // The world loads after the window opens and resets the camera,
-                // so keep sending the camera until it stays there.
-                var t = new Timer { Interval = 2000 };
-                int ticks = 0;
-                t.Tick += (s, e) =>
-                {
-                    ticks++;
-                    try
-                    {
-                        float d = SharpDX.Vector3.Distance(wf.GetCameraPosition(), target.Value);
-                        if (d > 30) wf.GoToPosition(target.Value);
-                        else if (ticks > 3)
-                        {
-                            wf.ShowSubtitle("MLO Studio connected", 5f);
-                            Log($"camera at {target.Value}");
-                            t.Stop();
-                        }
-                        if (ticks > 60) { Log("camera never reached the target"); t.Stop(); }
-                    }
-                    catch (Exception ex) { Log("waiting for CodeWalker: " + ex.Message); }
-                };
-                wf.Shown += (s, e) => t.Start();
-            }
+            if (Array.IndexOf(args, "--embed") >= 0) Embed.PrepareHidden(wf);
+            var bridge = new Bridge(wf);
+            var command = CommandFromArgs(args);
+            if (command != null) bridge.Enqueue(command);
             Application.Run(wf);
         }
     }

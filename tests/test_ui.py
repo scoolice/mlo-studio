@@ -34,6 +34,10 @@ class ImportedInUi(unittest.TestCase):
         first = mock.patch.object(A.App, "_first_run", lambda self: None)
         first.start()
         self.addCleanup(first.stop)
+        # Never start the real CodeWalker from a test.
+        no_3d = mock.patch.object(A.App, "_auto_start_3d", lambda self: None)
+        no_3d.start()
+        self.addCleanup(no_3d.stop)
         path = os.path.join(self.tmp.name, "v_int_test.ytyp.xml")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(FIXTURE)
@@ -101,6 +105,70 @@ class ImportedInUi(unittest.TestCase):
             self.app.make_copy()
         self.assertFalse(self.p.is_copy)
         self.assertTrue(self.unchanged())
+
+    def test_view_in_codewalker_reports_back(self):
+        # The work runs on a thread; its result must reach the status bar
+        # through the Tk thread (calling Tk from the worker used to fail).
+        import time
+        from mlo_studio import app as A, cwview
+        self.p.placement_raw = "<CMapData />"  # pretend the placement was imported
+        with mock.patch.object(A.setup_check, "find_codewalker", return_value="cw"), \
+             mock.patch.object(A.cwconvert, "supported", return_value=True), \
+             mock.patch.object(cwview, "write_xml", return_value=(["a.ytyp.xml"], [0] * 6)), \
+             mock.patch.object(cwview, "show",
+                               side_effect=lambda *a: time.sleep(0.3) or "Sent to CodeWalker."):
+            self.app.view_in_codewalker()
+            self.assertIn("disabled", self.app.view_btn.state())
+            end = time.time() + 5
+            while "disabled" in self.app.view_btn.state() and time.time() < end:
+                self.app.update()
+                time.sleep(0.02)
+        self.assertEqual(self.app.status["text"], "Sent to CodeWalker.")
+        self.assertNotIn("disabled", self.app.view_btn.state())
+
+    def _at(self, view, e):
+        sx, sy = view.v2s(view.h(e.x, e.y), e.z)
+        return SimpleNamespace(x=round(sx), y=round(sy))
+
+    def test_click_in_front_and_side_views_changes_nothing(self):
+        from mlo_studio.model import Entity
+        for e in self.p.entities:
+            for view in (self.app.front, self.app.side):
+                view.fit_view()
+                ev = self._at(view, e)
+                view.on_down(ev)
+                view.on_move(SimpleNamespace(x=ev.x + 1, y=ev.y + 1))  # hand jitter
+                view.on_up(ev)
+                self.assertIsInstance(self.app.selection, Entity)
+        self.assertFalse(self.app.dirty)
+        self.assertTrue(self.unchanged())
+
+    def test_drag_in_side_view_moves_y_and_z_only(self):
+        view = self.app.side
+        view.fit_view()
+        ev = self._at(view, self.p.entities[0])
+        view.on_down(ev)
+        e = self.app.selection  # from the side, props can be in line: the top one
+        x, y, z = e.x, e.y, e.z
+        step = view.scale  # one metre on screen
+        view.on_move(SimpleNamespace(x=ev.x + step, y=ev.y - step))
+        view.on_up(SimpleNamespace(x=ev.x + step, y=ev.y - step))
+        self.assertEqual(e.x, x)
+        self.assertAlmostEqual(e.y, y + 1, places=6)
+        self.assertAlmostEqual(e.z, z + 1, places=6)
+        self.assertTrue(self.app.dirty)
+
+    def test_top_view_only_layout(self):
+        self.app.layout_var.set("1")
+        self.app._apply_layout()
+        self.app.update()
+        self.assertFalse(self.app.front.winfo_ismapped())
+        self.assertFalse(self.app.pane3d.winfo_ismapped())
+        self.app.layout_var.set("4")
+        self.app._apply_layout()
+        self.app.update()
+        self.assertTrue(self.app.front.winfo_ismapped())
+        self.assertTrue(self.app.pane3d.winfo_ismapped())
 
 
 if __name__ == "__main__":

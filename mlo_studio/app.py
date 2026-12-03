@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import math
 import os
+import threading
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, UNLISTED, example_project
 from .canvas import PlanCanvas
+from .elevation import ElevationCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
-from . import cwconvert, setup_check
+from . import cwconvert, cwview, setup_check
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO, NAME_RE
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
 
@@ -308,6 +311,14 @@ class App(tk.Tk):
         self._build_layout()
         self._bind_keys()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        if self.four_views():
+            try:
+                self.state("zoomed")  # four views need the room
+            except tk.TclError:
+                pass
+            self.after(400, self.fit_views)  # again, now the views have their full size
+        self._watch_id = self.after(500, self._watch_3d)
+        self.after(300, self._auto_start_3d)
 
         if path:
             self.open_path(path)
@@ -355,7 +366,26 @@ class App(tk.Tk):
         mm.add_command(label="How do I get a map image?", command=self.show_map_help)
         m.add_cascade(label="Map", menu=mm)
 
+        vm = tk.Menu(m, tearoff=0)
+        self.layout_var = tk.StringVar(value=self.settings.get("layout", "4"))
+        vm.add_radiobutton(label="Four views (top, front, side, 3D)", value="4",
+                           variable=self.layout_var, command=self._layout_changed)
+        vm.add_radiobutton(label="Top view only", value="1",
+                           variable=self.layout_var, command=self._layout_changed)
+        vm.add_separator()
+        vm.add_command(label="Show this interior in 3D", accelerator="F5",
+                       command=self.view_in_codewalker)
+        vm.add_command(label="Restart the 3D view", command=self.start_3d_view)
+        self.start_3d_var = tk.BooleanVar(value=self.settings.get("start_3d", True))
+        vm.add_checkbutton(label="Start the 3D view when MLO Studio opens",
+                           variable=self.start_3d_var, command=self._start_3d_changed)
+        vm.add_separator()
+        vm.add_command(label="Fit view", accelerator="F", command=self.fit_views)
+        m.add_cascade(label="View", menu=vm)
+
         tm = tk.Menu(m, tearoff=0)
+        tm.add_command(label="View in CodeWalker", accelerator="F5", command=self.view_in_codewalker)
+        tm.add_separator()
         tm.add_command(label="Check resource folder...", command=self.scan_folder)
         tm.add_separator()
         self.auto_convert_var = tk.BooleanVar(value=self.settings.get("auto_convert", True))
@@ -365,7 +395,7 @@ class App(tk.Tk):
         tm.add_command(label="Setup check...", command=self.show_setup_check)
         tm.add_separator()
         tm.add_command(label="Show project problems", command=lambda: self.tabs.select(self.problems_tab))
-        tm.add_command(label="Fit view", accelerator="F", command=lambda: self.canvas.fit_view())
+        tm.add_command(label="Fit view", accelerator="F", command=self.fit_views)
         m.add_cascade(label="Tools", menu=tm)
 
         hm = tk.Menu(m, tearoff=0)
@@ -394,7 +424,9 @@ class App(tk.Tk):
                                      values=["all", "0", "1", "2", "3", "-1"])
         self.level_cb.pack(side="left", padx=4)
         self.level_cb.bind("<<ComboboxSelected>>", self._level_changed)
-        ttk.Button(bar, text="Fit view", command=lambda: self.canvas.fit_view()).pack(side="left", padx=8)
+        ttk.Button(bar, text="Fit view", command=self.fit_views).pack(side="left", padx=8)
+        self.view_btn = ttk.Button(bar, text="View in CodeWalker", command=self.view_in_codewalker)
+        self.view_btn.pack(side="left", padx=2)
         self.world_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text="World view (map)", variable=self.world_var,
                         command=self._world_changed).pack(side="left", padx=4)
@@ -405,11 +437,27 @@ class App(tk.Tk):
 
         pw = ttk.PanedWindow(self, orient="horizontal")
         pw.pack(fill="both", expand=True)
-        self.canvas = PlanCanvas(pw, self)
-        pw.add(self.canvas, weight=3)
+        # Four views like Hammer: top, front, side, and CodeWalker as the 3D view.
+        self.views = tk.Frame(pw, bg="#111214")
+        for i in range(2):
+            self.views.rowconfigure(i, weight=1, uniform="v")
+            self.views.columnconfigure(i, weight=1, uniform="v")
+        self.canvas = PlanCanvas(self.views, self)
+        self.front = ElevationCanvas(self.views, self, "front")
+        self.side = ElevationCanvas(self.views, self, "side")
+        self._build_3d_pane(self.views)
+        pw.add(self.views, weight=3)
 
-        self.tabs = ttk.Notebook(pw, width=360)
-        pw.add(self.tabs, weight=1)
+        # Sidebar: our tabs, and below them CodeWalker's own tools panel.
+        self.sidebar = ttk.PanedWindow(pw, orient="vertical")
+        pw.add(self.sidebar, weight=1)
+        self.tabs = ttk.Notebook(self.sidebar, width=360)
+        self.sidebar.add(self.tabs, weight=1)
+        self.tools_box = ttk.LabelFrame(self.sidebar, text="CodeWalker tools")
+        # CodeWalker's panel goes inside tools_host: no Tk children of its own.
+        self.tools_host = tk.Frame(self.tools_box)
+        self.tools_host.pack(fill="both", expand=True)
+        self._apply_layout()
         props_host = ttk.Frame(self.tabs)
         self.props = PropsPanel(props_host, self)
         self.props.pack(fill="both", expand=True)
@@ -444,6 +492,7 @@ class App(tk.Tk):
         self.bind_all("<Control-n>", lambda e: self.new_project())
         self.bind_all("<Control-b>", lambda e: self.export_resource())
         self.bind_all("<F1>", lambda e: self.show_guide())
+        self.bind_all("<F5>", lambda e: self.view_in_codewalker())
         self.bind_all("<Key>", self._on_key)
 
     def _typing(self):
@@ -461,14 +510,14 @@ class App(tk.Tk):
             self.delete_selected()
         elif k == "escape" and self.canvas.calib_points is not None:
             self.canvas.calib_points = None
-            self.canvas.redraw()
+            self.redraw_views()
             self.set_status("Map calibration cancelled.")
         elif k == "escape":
             self.select(None)
             self.tool_var.set("select")
             self._tool_changed()
         elif k == "f":
-            self.canvas.fit_view()
+            self.fit_views()
 
     # ------------------------------------------------------------ state
     def set_status(self, text):
@@ -485,13 +534,13 @@ class App(tk.Tk):
     def _level_changed(self, _=None):
         v = self.level_var.get()
         self.canvas.level = None if v == "all" else int(v)
-        self.canvas.redraw()
+        self.redraw_views()
 
     def select(self, obj):
         self.selection = obj
         self.props.show(obj)
         self.tabs.select(0)
-        self.canvas.redraw()
+        self.redraw_views()
 
     def changed(self):
         self.dirty = True
@@ -499,7 +548,7 @@ class App(tk.Tk):
         self.refresh()
 
     def refresh(self):
-        self.canvas.redraw()
+        self.redraw_views()
         self.props.refresh_values()
         self._refresh_outline()
         self._refresh_problems()
@@ -542,7 +591,7 @@ class App(tk.Tk):
             if obj is not self.selection:
                 self.selection = obj
                 self.props.show(obj)
-                self.canvas.redraw()
+                self.redraw_views()
 
     def _refresh_problems(self):
         issues = validate_project(self.project)
@@ -578,7 +627,7 @@ class App(tk.Tk):
         if iss.obj is not None and iss.obj is not self.selection:
             self.selection = iss.obj
             self.props.show(iss.obj)
-            self.canvas.redraw()
+            self.redraw_views()
 
     # ------------------------------------------------------------ files
     def _confirm_discard(self):
@@ -605,7 +654,9 @@ class App(tk.Tk):
         self.select(None)
         self.refresh()
         self._update_title()
-        self.after(30, self.canvas.fit_view)
+        self.after(30, self.fit_views)
+        if self._cw_state == "on":  # the 3D view is up: show this one there too
+            self.after(200, lambda: self.view_in_codewalker(quiet=True))
 
     def show_setup_check(self):
         self.wait_window(SetupDialog(self))
@@ -676,6 +727,7 @@ class App(tk.Tk):
 
     def on_close(self):
         if self._confirm_discard():
+            self._close_3d_view()
             self.destroy()
 
     # ------------------------------------------------------------ export
@@ -735,6 +787,231 @@ class App(tk.Tk):
                     "CodeWalker. Open NEXT_STEPS.txt in the folder for how.")
         messagebox.showinfo(APP_NAME, f"Created {root}\n\n"
                             + "\n".join(f"• {l}" for l in log) + tail)
+
+    # ------------------------------------------------------------ views
+    def four_views(self):
+        return self.layout_var.get() == "4"
+
+    def redraw_views(self):
+        self.canvas.redraw()
+        if self.four_views():
+            self.front.redraw()
+            self.side.redraw()
+
+    def fit_views(self):
+        self.canvas.fit_view()
+        if self.four_views():
+            self.front.fit_view()
+            self.side.fit_view()
+
+    def _apply_layout(self):
+        if self.four_views():
+            self.canvas.grid(row=0, column=0, rowspan=1, columnspan=1, sticky="nsew",
+                             padx=(0, 1), pady=(0, 1))
+            self.front.grid(row=0, column=1, sticky="nsew", padx=(1, 0), pady=(0, 1))
+            self.side.grid(row=1, column=0, sticky="nsew", padx=(0, 1), pady=(1, 0))
+            self.pane3d.grid(row=1, column=1, sticky="nsew", padx=(1, 0), pady=(1, 0))
+            if str(self.tools_box) not in self.sidebar.panes():
+                self.sidebar.add(self.tools_box, weight=1)
+        else:
+            for w in (self.front, self.side, self.pane3d):
+                w.grid_remove()
+            if str(self.tools_box) in self.sidebar.panes():
+                self.sidebar.forget(self.tools_box)
+            self.canvas.grid(row=0, column=0, rowspan=2, columnspan=2, sticky="nsew",
+                             padx=0, pady=0)
+
+    def _layout_changed(self):
+        self.settings["layout"] = self.layout_var.get()
+        self._save_settings()
+        self._apply_layout()
+        self.after(50, self.fit_views)
+        if self.four_views():
+            self._auto_start_3d()
+
+    # ------------------------------------------------------------ 3D view (CodeWalker in the 4th pane)
+    def _build_3d_pane(self, parent):
+        self.pane3d = tk.Frame(parent, bg="black")
+        # CodeWalker's window goes inside cw_host, so cw_host must have no Tk
+        # children of its own: the message sits beside it, on top.
+        self.cw_host = tk.Frame(self.pane3d, bg="black")
+        self.cw_host.place(relwidth=1, relheight=1)
+        self.cw_msg = tk.Frame(self.pane3d, bg="#16171a")
+        self.cw_msg_text = tk.Label(self.cw_msg, bg="#16171a", fg="#c8ccd4", justify="center",
+                                    font=("Segoe UI", 10), wraplength=380)
+        self.cw_msg_text.pack(padx=16, pady=(12, 6))
+        self.cw_msg_btn = ttk.Button(self.cw_msg, text="Start 3D view", command=self.start_3d_view)
+        self._cw_state = "off"   # off / starting / on
+        self._cw_result = []
+        self._cw_since = 0.0
+        self._cw_message("3D view\n\nCodeWalker shows your interior here. "
+                         "Start it, then press F5 to show your changes.", button=True)
+
+    def _cw_message(self, text, button=False):
+        self.cw_msg_text.config(text=text)
+        if button:
+            self.cw_msg_btn.pack(pady=(0, 12))
+        else:
+            self.cw_msg_btn.pack_forget()
+        self.cw_msg.place(relx=0.5, rely=0.5, anchor="center")
+        self.cw_msg.lift()
+
+    def _cw_starting(self):
+        self._cw_state = "starting"
+        self._cw_since = time.monotonic()
+        self._cw_message("Starting CodeWalker...\n\nLoading GTA V's world can take a minute.")
+
+    def _auto_start_3d(self):
+        if (self.start_3d_var.get() and self.four_views() and self._cw_state == "off"
+                and cwconvert.supported() and setup_check.find_codewalker(self.settings)):
+            self.start_3d_view()
+
+    def _start_3d_changed(self):
+        self.settings["start_3d"] = self.start_3d_var.get()
+        self._save_settings()
+
+    def start_3d_view(self):
+        if self._cw_state != "off":
+            return
+        if not self.four_views():
+            self.layout_var.set("4")
+            self._layout_changed()
+            return  # that starts it
+        if not cwconvert.supported():
+            self._cw_message("The 3D view needs Windows and CodeWalker.")
+            return
+        cw = setup_check.find_codewalker(self.settings)
+        if not cw:
+            self._cw_message("The 3D view uses CodeWalker, which isn't set up yet.\n\n"
+                             "Use Tools > Setup check... to set it up, then press Start.",
+                             button=True)
+            return
+        self._cw_starting()
+        host = self.cw_host.winfo_id()
+        result = self._cw_result = []
+
+        def work():  # may build the add-on first: keep it off the UI thread
+            try:
+                cwview.open_3d_view(cw, host)
+            except cwview.ViewError as ex:
+                result.append(str(ex))
+            except Exception as ex:  # noqa: BLE001 - shown to the user
+                result.append(f"Something went wrong: {ex}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _watch_3d(self):
+        """Twice a second: notice CodeWalker arriving in the pane, or going."""
+        try:
+            if self._cw_result:
+                err = self._cw_result.pop()
+                self._cw_state = "off"
+                self._cw_message("The 3D view couldn't start.\n\n" + err, button=True)
+            child = cwview.embedded_window(self.cw_host.winfo_id())
+            if child and self._cw_state != "on":
+                self._cw_state = "on"
+                self.cw_msg.place_forget()
+                cwview.send(["tools", str(self.tools_host.winfo_id())])  # its tools panel: sidebar
+                # Show the open interior straight away (it appears once the
+                # world has loaded). Quietly: a project that can't be shown
+                # yet just leaves the status-bar note.
+                self.after(100, lambda: self.view_in_codewalker(quiet=True))
+            elif not child and self._cw_state == "on":
+                self._cw_state = "off"
+                self._cw_message("CodeWalker was closed.", button=True)
+            elif self._cw_state == "starting" and time.monotonic() - self._cw_since > 180:
+                self._cw_state = "off"
+                self._cw_message("CodeWalker didn't start. Its log is in "
+                                 "%TEMP%\\MLO Studio\\codewalker_addon.log.", button=True)
+        finally:
+            self._watch_id = self.after(500, self._watch_3d)
+
+    def destroy(self):
+        self.after_cancel(self._watch_id)
+        super().destroy()
+
+    def _close_3d_view(self):
+        """Ask CodeWalker to close before its pane goes, so it shuts down
+        properly instead of having its window pulled away."""
+        host = self.cw_host.winfo_id()
+        if not cwview.embedded_window(host) or not cwview.quit_codewalker():
+            return
+        self.set_status("Closing CodeWalker...")
+        end = time.monotonic() + 5
+        while cwview.embedded_window(host) and time.monotonic() < end:
+            self.update()
+            time.sleep(0.05)
+
+    # ------------------------------------------------------------ View in CodeWalker
+    def view_in_codewalker(self, quiet=False):
+        """F5. quiet: started by MLO Studio itself, so problems go to the
+        status bar instead of a message box."""
+        if str(self.view_btn["state"]) == "disabled":
+            return  # already working on it
+
+        def tell(msg, error=False):
+            if quiet:  # where the user is looking: over the 3D view
+                self.set_status(msg.replace("\n", " "))
+                if self._cw_state == "on":
+                    cwview.say(msg)
+            elif error:
+                messagebox.showerror(APP_NAME, msg)
+            else:
+                messagebox.showinfo(APP_NAME, msg)
+
+        if not cwconvert.supported():
+            tell("Viewing in CodeWalker only works on Windows.")
+            return
+        cw = setup_check.find_codewalker(self.settings)
+        if not cw:
+            tell("CodeWalker wasn't found. Use Tools > Setup check... "
+                 "to install it, or Tools > Set CodeWalker folder...")
+            return
+        try:
+            xml_files, frame = cwview.write_xml(self.project)
+            assets = cwview.asset_files(self.project)
+        except cwview.ViewError as ex:
+            tell(str(ex))
+            return
+        except OSError as ex:
+            tell(f"Couldn't write the files for CodeWalker:\n{ex}", error=True)
+            return
+        # In four-view mode, a CodeWalker started from here opens in the 3D pane.
+        embed = None
+        if self.four_views() and cwview.embedded_window(self.cw_host.winfo_id()) == 0:
+            embed = self.cw_host.winfo_id()
+            if self._cw_state == "off":
+                self._cw_starting()
+        self.view_btn.state(["disabled"])
+        self.set_status("Converting the interior for CodeWalker...")
+
+        # The worker only stores its result; Tk calls must stay on this thread,
+        # so _view_poll picks it up.
+        result = []
+
+        def work():
+            try:
+                result.append((cwview.show(xml_files, frame, cw, assets, embed), None))
+            except cwview.ViewError as ex:
+                result.append((None, str(ex)))
+            except Exception as ex:  # noqa: BLE001 - shown to the user, not swallowed
+                result.append((None, f"Something went wrong: {ex}"))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._view_poll(result, quiet)
+
+    def _view_poll(self, result, quiet=False):
+        if not result:
+            self.after(200, lambda: self._view_poll(result, quiet))
+            return
+        msg, err = result[0]
+        self.view_btn.state(["!disabled"])
+        if err:
+            self.set_status("Couldn't show it in CodeWalker." + (" " + err if quiet else ""))
+            if not quiet:
+                messagebox.showerror(APP_NAME, err)
+        else:
+            self.set_status(msg)
 
     # ------------------------------------------------------------ CodeWalker conversion
     def _codewalker_for_build(self):
@@ -847,11 +1124,11 @@ class App(tk.Tk):
                              "Pick two points far apart for best accuracy.")
         if xy is None:
             self.canvas.calib_points = None
-            self.canvas.redraw()
+            self.redraw_views()
             return
         self.canvas.calib_points.append((u, v, xy[0], xy[1]))
         if len(self.canvas.calib_points) < 2:
-            self.canvas.redraw()
+            self.redraw_views()
             return
         (u1, v1, X1, Y1), (u2, v2, X2, Y2) = self.canvas.calib_points
         self.canvas.calib_points = None
@@ -860,7 +1137,7 @@ class App(tk.Tk):
         if dpx < 5 or dw < 0.5:
             messagebox.showerror(APP_NAME, "The two points are too close together. "
                                  "Try again with points further apart.")
-            self.canvas.redraw()
+            self.redraw_views()
             return
         mpp = dw / dpx
         # Image is assumed north-up: image (du, -dv) should point the same way as (dX, dY).

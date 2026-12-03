@@ -1,0 +1,354 @@
+// Receives commands from MLO Studio and applies them to CodeWalker.
+//
+// Commands are single lines of tab-separated fields, arriving on the named
+// pipe \\.\pipe\MloStudio.CodeWalker (or from the command line at start-up):
+//
+//   view <tab> cx <tab> cy <tab> cz <tab> ex <tab> ey <tab> ez <tab> file1 <tab> file2 ...
+//       Load binary files (.ytd/.ydr/.ybn/.ytyp/.ymap, already in load order)
+//       into a CodeWalker project, replacing the last ones MLO Studio sent.
+//       For a new interior (different file names) also frame it: the camera
+//       orbits the world point (cx, cy, cz), with (ex, ey, ez) its half-size.
+//   probe <tab> name
+//       Diagnostics: log the loaded interiors and where props named like
+//       `name` ended up.
+//   goto <tab> x <tab> y <tab> z
+//   say <tab> text
+//       Show a note from MLO Studio over the 3D view for a few seconds.
+//   embed <tab> hwnd
+//       Show CodeWalker inside that window (MLO Studio's 3D pane).
+//   tools <tab> hwnd
+//       Show CodeWalker's tools panel inside that window (MLO Studio's sidebar).
+//   quit
+//       Close CodeWalker without asking to save what MLO Studio loaded.
+//
+// quit runs straight away, embed and tools once CodeWalker's renderer is set
+// up; the others wait until CodeWalker has finished loading the game files.
+
+using System;
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using CW = global::CodeWalker;
+
+namespace MloStudio.CodeWalker
+{
+    // No CodeWalker types in here: Main uses it before CodeWalker is loaded.
+    static class Pipe
+    {
+        public const string Name = "MloStudio.CodeWalker";
+
+        // Sends a command to an add-on that is already running. False if none is.
+        public static bool TrySend(string command)
+        {
+            try
+            {
+                using (var c = new NamedPipeClientStream(".", Name, PipeDirection.Out))
+                {
+                    c.Connect(300);
+                    var b = Encoding.UTF8.GetBytes(command + "\n");
+                    c.Write(b, 0, b.Length);
+                    c.Flush();
+                    return true;
+                }
+            }
+            catch (Exception) { return false; }
+        }
+    }
+
+    sealed class Bridge
+    {
+        readonly CW.WorldForm wf;
+        readonly ConcurrentQueue<string> queue = new ConcurrentQueue<string>();
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 100 };
+        readonly System.Collections.Generic.List<string> waiting = new System.Collections.Generic.List<string>();  // UI thread only
+        volatile Embed embed;  // set while shown inside MLO Studio (read by FullSpeed's thread)
+        Embed toolsEmbed;      // CodeWalker's tools panel, in MLO Studio's sidebar
+        CW.Project.ProjectFile ourProject;  // the project this add-on created
+        SharpDX.Vector3? framePos, frameSize;
+        string lastViewed;  // file names of the last view, to tell updates from a new interior
+        int frameChecks;
+
+        public Bridge(CW.WorldForm wf)
+        {
+            this.wf = wf;
+            timer.Tick += (s, e) => Pump();
+            wf.Shown += (s, e) => timer.Start();
+            FullSpeed.Start(wf, () => embed != null);
+            new Thread(ListenLoop) { IsBackground = true, Name = "MLO Studio pipe" }.Start();
+        }
+
+        public void Enqueue(string commands)
+        {
+            foreach (var line in commands.Split('\n'))
+                if (line.Length > 0) queue.Enqueue(line);
+        }
+
+        void ListenLoop()
+        {
+            while (true)
+            {
+                try
+                {
+                    using (var server = new NamedPipeServerStream(Pipe.Name, PipeDirection.In, 1))
+                    {
+                        server.WaitForConnection();
+                        using (var r = new StreamReader(server, Encoding.UTF8))
+                        {
+                            string line;
+                            while ((line = r.ReadLine()) != null)
+                                if (line.Length > 0) queue.Enqueue(line);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Program.Log("pipe: " + ex.Message);
+                    Thread.Sleep(1000);
+                }
+            }
+        }
+
+        // Runs on the UI thread.
+        void Pump()
+        {
+            embed?.Fit();
+            toolsEmbed?.Fit();
+            while (queue.TryDequeue(out var c)) waiting.Add(c);
+            var cache = wf.GameFileCache;
+            bool loaded = cache != null && cache.IsInited;  // false while the world loads
+            if (loaded) KeepFraming();
+            // Keep the order, except that embed and quit don't wait for the
+            // world (embed only for the renderer, see RendererReady).
+            foreach (var cmd in waiting.ToArray())
+            {
+                var name = cmd.Split('\t')[0];
+                bool ready = name == "quit" || (name == "embed" || name == "tools" ? RendererReady() : loaded);
+                if (!ready) continue;
+                waiting.Remove(cmd);
+                try { Apply(cmd); }
+                catch (Exception ex)
+                {
+                    Program.Log($"command failed: {cmd}\n{ex}");
+                    MessageBox.Show(wf, "MLO Studio couldn't show this in CodeWalker:\n\n" + ex.Message, "MLO Studio");
+                }
+                if (wf.IsDisposed) return;  // quit
+            }
+        }
+
+        // Resizing CodeWalker before its renderer has its shaders crashes it
+        // (NullReferenceException in Renderer.BuffersResized), and embedding
+        // resizes it. If this CodeWalker version names things differently,
+        // fall back to waiting for the world.
+        bool RendererReady()
+        {
+            const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            var rf = typeof(CW.WorldForm).GetField("Renderer", all);
+            var sf = rf?.FieldType.GetField("shaders", all);
+            if (sf == null)
+            {
+                var cache = wf.GameFileCache;
+                return cache != null && cache.IsInited;
+            }
+            var r = rf.GetValue(wf);
+            return r != null && sf.GetValue(r) != null;
+        }
+
+        static float F(string s) => float.Parse(s, CultureInfo.InvariantCulture);
+
+        void Apply(string cmd)
+        {
+            var f = cmd.Split('\t');
+            switch (f[0])
+            {
+                case "goto":
+                    Frame(new SharpDX.Vector3(F(f[1]), F(f[2]), F(f[3])), null);
+                    break;
+                case "view":
+                    var center = new SharpDX.Vector3(F(f[1]), F(f[2]), F(f[3]));
+                    var size = new SharpDX.Vector3(F(f[4]), F(f[5]), F(f[6]));
+                    var files = f.Skip(7).Where(x => x.Length > 0).ToArray();
+                    Program.Log($"view {center} files: {string.Join(", ", files)}");
+                    LoadFiles(files);
+                    // Frame only a new interior: on an update, leave the
+                    // camera where the user flew it.
+                    var key = string.Join("|", files.Select(x => Path.GetFileName(x).ToLowerInvariant()));
+                    if (key != lastViewed) Frame(center, size);
+                    lastViewed = key;
+                    wf.ShowSubtitle("Showing " + string.Join(", ", files.Select(Path.GetFileName)), 4f);
+                    break;
+                case "probe":  // diagnostics: log where CodeWalker put props named like f[1]
+                    Probe(f.Length > 1 ? f[1] : "");
+                    break;
+                case "say":  // a note from MLO Studio, shown over the 3D view
+                    wf.ShowSubtitle(f.Length > 1 ? f[1] : "", 12f);
+                    break;
+                case "embed":
+                    Program.Log($"before embedding, WinForms says visible={wf.Visible}");
+                    embed = Embed.Into(wf, new IntPtr(long.Parse(f[1], CultureInfo.InvariantCulture)));
+                    MarkVisible();
+                    Program.Log("shown inside MLO Studio, window " + f[1]);
+                    break;
+                case "tools":
+                    DockTools(new IntPtr(long.Parse(f[1], CultureInfo.InvariantCulture)));
+                    break;
+                case "quit":
+                    if (ourProject != null) MarkSaved(ourProject);
+                    timer.Stop();
+                    wf.Close();
+                    break;
+                default:
+                    Program.Log("unknown command: " + cmd);
+                    break;
+            }
+        }
+
+        static object WfField(CW.WorldForm wf, string name) =>
+            typeof(CW.WorldForm).GetField(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)?.GetValue(wf);
+
+        // Moves CodeWalker's tools panel (the one behind its "<<" button)
+        // into MLO Studio's sidebar.
+        void DockTools(IntPtr host)
+        {
+            var panel = WfField(wf, "ToolsPanel") as Panel
+                ?? throw new MissingFieldException("WorldForm.ToolsPanel not found in this CodeWalker version");
+            // Its own show/hide/expand/drag controls make no sense in the sidebar.
+            foreach (var name in new[] { "ToolsPanelShowButton", "ToolsPanelHideButton", "ToolsPanelExpandButton", "ToolsDragPanel" })
+                if (WfField(wf, name) is Control c) c.Visible = false;
+            panel.Anchor = AnchorStyles.Top | AnchorStyles.Left;  // don't follow CodeWalker's window around
+            MarkVisible();
+            panel.Visible = true;
+            CreateAll(panel);
+            Program.Log("tools panel: " + Describe(panel, 0));
+            toolsEmbed = Embed.Into(panel, host);
+            Program.Log("tools panel shown in MLO Studio's sidebar, window " + host);
+        }
+
+        // WinForms makes the windows of controls inside a hidden panel only
+        // when it's shown, and it may wrongly think CodeWalker is hidden (see
+        // MarkVisible); make sure they all exist before the panel moves.
+        static readonly MethodInfo CreateControlCore = typeof(Control).GetMethod(
+            "CreateControl", BindingFlags.NonPublic | BindingFlags.Instance, null, new[] { typeof(bool) }, null);
+
+        static void CreateAll(Control c)
+        {
+            if (CreateControlCore != null) CreateControlCore.Invoke(c, new object[] { true });  // even if "hidden"
+            else c.CreateControl();
+            foreach (Control child in c.Controls) CreateAll(child);
+        }
+
+        // After moving into MLO Studio, WinForms believes CodeWalker's window
+        // is hidden (its own "visible" flag is off), so panels shown later
+        // (like the tools panel) stay empty: it never makes their contents.
+        // The window is on screen, so put the flag back.
+        static readonly MethodInfo SetState = typeof(Control).GetMethod(
+            "SetState", BindingFlags.NonPublic | BindingFlags.Instance, null, new[] { typeof(int), typeof(bool) }, null);
+
+        void MarkVisible()
+        {
+            const int STATE_VISIBLE = 0x2;
+            if (wf.Visible || SetState == null) return;
+            SetState.Invoke(wf, new object[] { STATE_VISIBLE, true });
+            Program.Log($"CodeWalker marked visible again: {wf.Visible}");
+        }
+
+        static string Describe(Control c, int depth)
+        {
+            var s = $"{c.Name}({c.GetType().Name}, visible={c.Visible}, window={c.IsHandleCreated}, {c.Width}x{c.Height})";
+            if (depth >= 1 || c.Controls.Count == 0) return s + (c.Controls.Count > 0 ? $"[{c.Controls.Count} inside]" : "");
+            var parts = new System.Collections.Generic.List<string>();
+            foreach (Control child in c.Controls) parts.Add(Describe(child, depth + 1));
+            return s + " { " + string.Join("; ", parts) + " }";
+        }
+
+        CW.Project.ProjectForm ShowProjectForm()
+        {
+            const BindingFlags np = BindingFlags.NonPublic | BindingFlags.Instance;
+            var show = typeof(CW.WorldForm).GetMethod("ShowProjectForm", np)
+                ?? throw new MissingMethodException("WorldForm.ShowProjectForm not found in this CodeWalker version");
+            show.Invoke(wf, null);
+            var field = typeof(CW.WorldForm).GetField("ProjectForm", np)
+                ?? throw new MissingFieldException("WorldForm.ProjectForm not found in this CodeWalker version");
+            return (CW.Project.ProjectForm)field.GetValue(wf);
+        }
+
+        void LoadFiles(string[] files)
+        {
+            var missing = files.Where(x => !File.Exists(x)).ToArray();
+            if (missing.Length > 0) throw new FileNotFoundException("Missing: " + string.Join(", ", missing));
+            var pf = ShowProjectForm();
+
+            // Replace what we loaded last time. Our own files never ask to be
+            // saved (they're rebuilt from MLO Studio each time). A project the
+            // user opened themselves goes through CodeWalker's normal close,
+            // which asks before losing their work.
+            var current = pf.CurrentProjectFile;
+            if (current != null)
+            {
+                if (ReferenceEquals(current, ourProject)) MarkSaved(current);
+                pf.CloseProject();
+                if (pf.CurrentProjectFile != null) return;  // the user cancelled
+            }
+
+            // MLO Studio sends them in load order: textures and models, then
+            // archetypes (.ytyp), then the placement (.ymap) that uses them.
+            pf.OpenFiles(files);
+            ourProject = pf.CurrentProjectFile;
+            if (ourProject != null) MarkSaved(ourProject);
+            // Inside MLO Studio, CodeWalker's project window would float over
+            // it; MLO Studio is the editor, so keep it out of the way.
+            if (embed != null) pf.Hide();
+        }
+
+        void Probe(string name)
+        {
+            var p = ourProject;
+            if (p == null) { Program.Log("probe: nothing loaded"); return; }
+            foreach (var ymap in p.YmapFiles)
+                foreach (var inst in ymap?.AllEntities ?? new CW.GameFiles.YmapEntityDef[0])
+                {
+                    if (inst.MloInstance != null)
+                        Program.Log($"probe: {ymap.Name} places interior {inst._CEntityDef.archetypeName} " +
+                                    $"at {inst.Position} with {inst.MloInstance.Entities?.Length ?? 0} props");
+                    foreach (var e in inst.MloInstance?.Entities ?? new CW.GameFiles.YmapEntityDef[0])
+                        if (e != null && e._CEntityDef.archetypeName.ToString().IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+                            Program.Log($"probe: {e._CEntityDef.archetypeName} world {e.Position} local {e._CEntityDef.position}");
+                }
+        }
+
+        static void MarkSaved(CW.Project.ProjectFile p)
+        {
+            p.HasChanged = false;
+            foreach (var y in p.YtypFiles) if (y != null) y.HasChanged = false;
+            foreach (var y in p.YmapFiles) if (y != null) y.HasChanged = false;
+        }
+
+        void Frame(SharpDX.Vector3 pos, SharpDX.Vector3? size)
+        {
+            framePos = pos; frameSize = size; frameChecks = 0;
+            Go();
+        }
+
+        void Go()
+        {
+            if (frameSize != null) wf.GoToPosition(framePos.Value, frameSize.Value);
+            else wf.GoToPosition(framePos.Value);
+        }
+
+        // CodeWalker can move the camera again right after loading, so check a
+        // few times that it stayed where we sent it.
+        void KeepFraming()
+        {
+            if (framePos == null || frameChecks > 10) return;
+            frameChecks++;
+            var d = SharpDX.Vector3.Distance(wf.GetCameraPosition(), framePos.Value);
+            float reach = (frameSize?.Length() ?? 0f) * 3f + 30f;
+            if (d > reach) Go();
+        }
+    }
+}

@@ -140,6 +140,52 @@ clash with existing map objects.
 
 Stuck? File > Open example project shows a finished two-room shop.
 
+### The four views
+
+MLO Studio shows your interior four ways at once, like the Hammer editor:
+
+- Top left, **Top**: seen from above. This is where you draw rooms, portals
+  and props.
+- Top right, **Front**: seen from the front, with height going up. X goes
+  left to right.
+- Bottom left, **Side**: seen from the side, with height going up. Y goes left
+  to right.
+- Bottom right, **3D**: CodeWalker, showing your interior in the real game
+  world.
+
+In every view: click to select, drag to move, use the mouse wheel to zoom,
+and drag with the right mouse button to move the view. In Front and Side,
+dragging also moves things up and down. A simple click never changes
+anything. Press F (or "Fit view") to fit the interior into all views.
+
+Under Properties on the right is **CodeWalker tools**: CodeWalker's own
+settings panel (view mode, markers, selection, options).
+
+View > "Top view only" goes back to one big top view. View > "Start the 3D
+view when MLO Studio opens" turns off starting CodeWalker by itself.
+
+### See it in 3D with CodeWalker
+
+CodeWalker starts by itself in the 3D view when MLO Studio opens. It takes a
+few seconds to a minute to load the map. As soon as it's ready, your interior
+appears and the camera flies to it.
+
+After a change, press F5 (or click "View in CodeWalker"): the new version
+replaces the old one in a second or two. To fly around, click in the 3D view
+and use the mouse and the W, A, S, D keys. Click one of the other views
+before using MLO Studio's keys again (F5, Ctrl+S, the tool keys): while the 3D
+view has the keyboard, keys go to CodeWalker.
+
+It needs CodeWalker (see Tools > Setup check...) and a world position. For
+a new interior, set the Assets folder in Project settings: that's where
+CodeWalker gets your own models and textures from. For an interior you
+imported, also import its placement file (File > Import placement from
+CodeWalker), so CodeWalker knows where it goes, and then save. If something
+is missing, a note explaining it appears over the 3D view.
+
+If the 3D view shows a message instead of CodeWalker, use its Start button,
+or View > "Restart the 3D view".
+
 ## Step 6 - Build the resource
 
 Click Build resource (Ctrl+B) and pick a folder. You get:

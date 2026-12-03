@@ -1,7 +1,7 @@
 # Handoff: MLO Studio
 
 Notes for the next agent (or person) working on this repo. Read this first,
-then `README.md`. Last updated Dec 4 2026, on the owner's main PC, before
+then `README.md`. Last updated Dec 3 2026, on the owner's main PC, before
 moving development back to the laptop.
 
 ## The owner (read before anything else)
@@ -19,7 +19,7 @@ moving development back to the laptop.
 - Current goal: replace each vanilla 24/7 store with a custom copy per
   location that has a back door to the outside.
 
-## Direction (decided Dec 4 2026)
+## Direction (decided Dec 3 2026)
 
 **MLO Studio is a full MLO builder. CodeWalker is now a required dependency
 and becomes its live 3D view.** The owner wanted a Hammer-style editor (the
@@ -97,14 +97,14 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 104 tests
+python -m unittest discover -s tests -v        # 123 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
 ```
 
 Test notes: 3 tests need CodeWalker, 1 needs `MLO_STUDIO_VANILLA_DIR`, and
-`tests/test_ui.py` needs a display. On Dec 4, with all of them available on
+`tests/test_ui.py` needs a display. On Dec 3, with all of them available on
 the main PC, all 81 passed. The add-on logs to
 `%TEMP%\MLO Studio\codewalker_addon.log`.
 
@@ -124,7 +124,7 @@ Built and working:
 - **Validation** (`validate.py`), for the project and a resource folder.
 - **Lossless import/edit of existing MLOs** (`cwbridge.py` + `xmlgen.py`):
   see below.
-- **Rooms drawn where their walls are** (Dec 4): Rockstar's stored room boxes
+- **Rooms drawn where their walls are** (Dec 3): Rockstar's stored room boxes
   are unreliable. Across 91 vanilla MLOs, 300 of 316 rooms disagree with
   their wall models, often by more than 10 m, and many contain none of their
   own props. The game doesn't use them to find the room. On import,
@@ -134,8 +134,87 @@ Built and working:
   The stored box is kept in `Room.file_box` and is rewritten only if the room
   is edited (`xmlgen._room_el`). The result is still a box: real wall
   outlines need the models (see next tasks).
-- **CodeWalker add-on prototype** (`codewalker_addon/`): it opens the user's
-  CodeWalker and flies the camera to `--goto x y z`. Verified on the main PC.
+- **View in CodeWalker** (Dec 3; F5, the toolbar button, or Tools menu),
+  verified on the main PC with the Vinewood 24/7:
+  - `cwview.write_xml` writes the `.ytyp.xml` and `.ymap.xml` on the Tk
+    thread. A worker thread then converts them to binary (CodeWalker's
+    Project Window only opens binary files) and sends them to the add-on.
+    `app._view_poll` collects the result, because Tk must not be called
+    from the worker.
+  - The ymap keeps the placement's own file name, so CodeWalker's project
+    copy replaces the game's ymap instead of adding a second instance.
+    Imports therefore need their placement imported first; new projects
+    need a world position (`check_project`).
+  - The add-on (`codewalker_addon/`: `Program.cs` + `Bridge.cs`) listens on
+    the named pipe `\\.\pipe\MloStudio.CodeWalker` for tab-separated lines:
+    `view cx cy cz ex ey ez file...`, `goto x y z`, and `probe <name>`. The
+    `probe` command is diagnostic: it logs where CodeWalker placed matching
+    props. Only one copy runs: a second start forwards its `--view`/`--goto`
+    over the pipe and exits. Commands wait for `GameFileCache.IsInited`.
+  - `view` opens the Project Window (the private `ShowProjectForm`, via
+    reflection), closes the previous project it made without save prompts
+    (it clears `HasChanged`; a project the user opened goes through
+    CodeWalker's normal prompts), opens the files `.ytyp` first, and frames
+    the camera with `GoToPosition(centre, halfSize)`.
+  - Checked: pressing it again while CodeWalker is open swaps in the new
+    version in about 1 s. `probe` showed a prop raised by 1.5 m in MLO Studio
+    moving by exactly 1.5 m in CodeWalker, at the world position MLO Studio
+    computes.
+  - Also checked: a new project (the example shop) loads and is placed; a
+    per-location copy of the 24/7 shows as `v_shop_247_vinewood` with all
+    104 props; two launches 0.3 s apart leave one add-on (a named mutex,
+    with the second forwarding over the pipe). After the first view, the
+    camera is only framed again for a different interior.
+  - New interiors: their own models aren't in the game, so `asset_files`
+    also sends the Assets folder's `.ytd/.ydr/.ydd/.yft/.ybn` and any
+    other `.ytyp` (e.g. the shell's archetypes), in load order. Not yet
+    tested with a real shell.
+  - If the add-on is missing or older than its source (`addon_is_current`:
+    build output isn't in git, so after a pull it can be stale), MLO Studio
+    rebuilds it with
+    `dotnet build -p:CodeWalkerDir=<folder>`. Without that property, the
+    csproj also finds a `CodeWalker*` folder next to the repo.
+- **Four views, with CodeWalker as the 3D one** (Dec 3; the default layout;
+  View > "Top view only" switches it off), verified live on the main PC with
+  the 24/7:
+  - Top (`canvas.PlanCanvas`, unchanged), Front (X/Z) and Side (Y/Z)
+    (`elevation.ElevationCanvas`: select, drag to move including Z, zoom,
+    pan; a click never edits, same `DRAG_START` rule), and a 3D pane.
+    `App.redraw_views` / `fit_views` keep them in step.
+  - The 3D pane: on start (`_auto_start_3d`, setting `start_3d`), a worker
+    thread runs `cwview.open_3d_view(cw, hwnd)`, which starts the add-on
+    with `--embed <hwnd>` (or sends `embed <hwnd>` to a running one). The
+    add-on makes CodeWalker's window a child of the Tk frame `cw_host`
+    (`Embed.cs`, raw `SetParent`/styles) and keeps it sized (timer in the
+    add-on, so neither process waits on the other). `_watch_3d` polls
+    `GetWindow(host, GW_CHILD)` twice a second. When CodeWalker arrives it
+    sends `tools <hwnd>` and the open project (quietly; problems go to a
+    `say` note over the 3D view). Opening a project while it's up sends it
+    too. `on_close` sends `quit` and waits up to 5 s.
+  - `tools <hwnd>` moves CodeWalker's `ToolsPanel` (the `<<` panel) into the
+    sidebar frame `tools_host` under the notebook.
+  - Hard-won facts (each was a bug):
+    - CodeWalker crashes (`Renderer.BuffersResized`) if its window is
+      resized before the renderer has its shaders, so `embed`/`tools` wait for
+      `RendererReady()` and `PrepareHidden` only moves the window off-screen.
+    - Never set WinForms properties that recreate the handle
+      (`ShowInTaskbar`, ...) on `WorldForm`: DirectX stays bound to the old
+      window and the pane shows a flat colour.
+    - CodeWalker's `DXManager.RenderLoop` sleeps 100 ms per frame when
+      `Form.ActiveForm` is null, which inside MLO Studio is always (10 fps,
+      and slow map loading). `FullSpeed.cs` draws the skipped frames: the same
+      steps as `RenderLoop`, under its `syncroot` lock, about 60 fps, with the
+      lock left free between frames. Holding it continuously starved
+      CodeWalker's UI thread.
+    - After `SetParent`, WinForms thinks `WorldForm` is hidden, so panels
+      shown later stay empty. `MarkVisible` sets the visible state flag back
+      (reflection `Control.SetState`).
+    - CodeWalker's Project window is hidden after loading while embedded.
+  - Not checked yet: keyboard focus going back from the 3D pane to the 2D
+    views (canvases call `focus_force` on click), the `quit` path's log, the
+    taskbar button that flashes for about 1 s at start, and the laptop's
+    display scaling (cross-process child windows can misbehave when the two
+    processes' DPI awareness differs).
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findmlo.ps1` finds which `.ytyp` defines an interior and which placement
     ymaps put interiors near a position;
@@ -148,17 +227,15 @@ Built and working:
 
 ## Suggested next tasks (in order)
 
-1. **"View in CodeWalker" from MLO Studio.** A button or menu item that starts
-   the add-on (or reuses a running one) and sends it the current interior:
-   its position, and the `.ytyp`/`.ymap` built to a temp folder. The add-on
-   loads them into a CodeWalker project (`ProjectForm.OpenFiles`,
-   `AddYtypToProject`, `AddYmapToProject`) and flies there.
-2. **Live updates.** MLO Studio pushes changes as they happen, over a local
-   named pipe or TCP on localhost. The add-on applies them to the loaded
-   archetype and instance, and redraws. CodeWalker's public API includes
-   `ProjectForm.NewMloRoom/NewMloPortal/NewMloEntity`, `SetYtypHasChanged`,
-   `WorldForm.SelectObject`, `GoToPosition` and `ShowSubtitle`. Check
-   `MloInstanceData` for how CodeWalker rebuilds an instance after edits.
+1. ~~"View in CodeWalker"~~ and ~~four views with CodeWalker embedded~~: done
+   (see above). Check the open items listed there (keyboard focus, quit,
+   laptop display scaling). Possible polish: show rooms and portals in
+   CodeWalker, and draw wall outlines in the front and side views.
+2. **Automatic live updates.** Today the user presses F5 after each change.
+   Next: send automatically (debounced, e.g. 1 s after the last edit) when
+   CodeWalker is open. The full rebuild and conversion takes about 1 s, so
+   that may be enough. Patching the loaded `MloInstanceData` in place
+   (`ProjectForm.NewMloEntity` etc.) would only be needed for instant drags.
 3. **Selection sync both ways**: click in CodeWalker and the item is selected
    in MLO Studio, and the reverse.
 4. **Separate copy per location** (the owner's 24/7 goal): **built Dec 3,
@@ -262,15 +339,19 @@ mlo_studio/
   xmlgen.py                 build_ytyp / build_ymap (lossless patching of raw XML)
   cwbridge.py               import_ytyp (+ _rooms_from_walls), apply_ymap_placement, parse_coords
   cwconvert.py              XML -> binary via CodeWalker.Core; per-user settings
+  cwview.py                 View in CodeWalker: build, convert, send to the add-on; 3D-pane start/embed/quit
   setup_check.py            launch requirements check; installs CodeWalker from its zip
   packager.py               build_resource (FiveM resource folder)
   validate.py               validate_project, scan_resource
-  canvas.py                 PlanCanvas (2D editor)
-  app.py                    main window, menus, PropsPanel, dialogs, help text
+  canvas.py                 PlanCanvas (top view)
+  elevation.py              ElevationCanvas (front and side views)
+  app.py                    main window, four-view layout, 3D pane, menus, PropsPanel, dialogs
   GUIDE.md                  beginner guide (F1); has "Editing an interior that already exists"
-codewalker_addon/           C# net48 add-on that drives the user's CodeWalker
+codewalker_addon/           C# net48 add-on that drives the user's CodeWalker:
+                            Program.cs (start), Bridge.cs (pipe commands), Embed.cs (into MLO Studio),
+                            FullSpeed.cs (render while not the active window)
 tools/                      PowerShell + Python helpers for game files (cwenv.ps1 is shared)
-tests/                      test_core, test_cwbridge, test_cwconvert, test_lossless, test_setup_check, test_ui
+tests/                      test_core, test_cwbridge, test_cwconvert, test_cwview, test_lossless, test_setup_check, test_ui
 ```
 
 ## Conventions and gotchas

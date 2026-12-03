@@ -384,7 +384,7 @@ class PlanCanvas(tk.Canvas):
     DRAG_START = 4  # pixels the mouse must move before a drag changes anything
 
     def on_down(self, ev):
-        self.focus_set()
+        self.focus_force()  # take the keys back from CodeWalker's pane
         self._press = (ev.x, ev.y)
         wx, wy = self.s2w(ev.x, ev.y)
         p = self.project
@@ -472,7 +472,7 @@ class PlanCanvas(tk.Canvas):
                 pt.x1, pt.y1 = x, y
             else:
                 pt.x2, pt.y2 = x, y
-        self.redraw()
+        self.app.redraw_views()
         self.app.props.refresh_values()
 
     def on_up(self, ev):
@@ -513,7 +513,7 @@ class PlanCanvas(tk.Canvas):
             if isinstance(d["obj"], Portal):
                 p.portal_moved(d["obj"])
             self.app.changed()
-        self.redraw()
+        self.app.redraw_views()
 
     def _default_heights(self):
         rooms = self.visible_rooms()

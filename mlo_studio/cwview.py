@@ -1,0 +1,209 @@
+"""View in CodeWalker: show the current interior in the user's CodeWalker.
+
+MLO Studio's CodeWalker add-on (codewalker_addon/) runs CodeWalker and listens
+on a named pipe. Viewing builds the interior's .ytyp/.ymap, converts them to
+binary with CodeWalker (its Project Window only opens binary files), and
+either sends them to the running add-on or starts it with them.
+"""
+from __future__ import annotations
+
+import math
+import os
+import subprocess
+import tempfile
+
+from . import cwconvert
+from .model import Project
+from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
+
+PIPE = r"\\.\pipe\MloStudio.CodeWalker"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ADDON_DIR = os.path.join(REPO, "codewalker_addon")
+ADDON_EXE = os.path.join(ADDON_DIR, "bin", "Release", "net48", "MloStudio.CodeWalker.exe")
+NO_WINDOW = 0x08000000      # CREATE_NO_WINDOW
+DETACHED = 0x00000008       # DETACHED_PROCESS: keeps running after MLO Studio closes
+
+
+class ViewError(Exception):
+    """A problem the user can fix; the message says how."""
+
+
+def view_folder() -> str:
+    return os.path.join(tempfile.gettempdir(), "MLO Studio", "view")
+
+
+def check_project(p: Project) -> None:
+    if not p.rooms:
+        raise ViewError("Add at least one room first.")
+    if p.imported and not p.placement_raw:
+        raise ViewError(
+            "CodeWalker needs to know where this interior is placed.\n\n"
+            "Use File > Import placement from CodeWalker (.ymap.xml)... and pick the "
+            "interior's placement file (for the Vinewood 24/7 that's "
+            "hw1_02_interior_v_shop_247_milo_.ymap.xml).")
+    if not p.imported and (p.pos_x, p.pos_y, p.pos_z) == (0.0, 0.0, 0.0):
+        raise ViewError(
+            "This interior has no world position yet.\n\n"
+            "Click empty space in the planner and set World X, Y and Z "
+            "(or use Paste position from CodeWalker).")
+
+
+def frame(p: Project) -> tuple[float, float, float, float, float, float]:
+    """World centre of the interior and its half-size, for the camera."""
+    (x1, y1, z1), (x2, y2, z2) = p.bounds()
+    cx, cy, cz = (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2
+    a = math.radians(p.heading)
+    wx = p.pos_x + cx * math.cos(a) - cy * math.sin(a)
+    wy = p.pos_y + cx * math.sin(a) + cy * math.cos(a)
+    return (wx, wy, p.pos_z + cz,
+            max((x2 - x1) / 2, 1.0), max((y2 - y1) / 2, 1.0), max((z2 - z1) / 2, 1.0))
+
+
+def write_xml(p: Project, out_dir: str | None = None) -> tuple[list[str], list[float]]:
+    """Writes the interior's .ytyp.xml and .ymap.xml (quick: call it on the UI
+    thread, so later edits can't change it half-way). Returns the XML paths,
+    .ytyp first, and the camera frame. The .ymap keeps the placement's own
+    file name, so in CodeWalker it replaces the game's copy instead of adding
+    a second one."""
+    check_project(p)
+    xml_dir = os.path.join(out_dir or view_folder(), "xml")
+    os.makedirs(xml_dir, exist_ok=True)
+    files = []
+    for name, text in ((f"{ytyp_name(p)}.ytyp", build_ytyp(p)), (f"{ymap_name(p)}.ymap", build_ymap(p))):
+        path = os.path.join(xml_dir, name + ".xml")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        files.append(path)
+    return files, list(frame(p))
+
+
+def convert(xml_files: list[str], codewalker: str) -> list[str]:
+    """XML -> binary next to the xml folder (CodeWalker's Project Window only
+    opens binary files). Returns the binary paths in the same order."""
+    out_dir = os.path.dirname(os.path.dirname(xml_files[0]))
+    try:
+        written = cwconvert.convert(xml_files, out_dir, codewalker)
+    except cwconvert.ConvertError as ex:
+        raise ViewError(f"CodeWalker couldn't convert the interior:\n{ex}") from ex
+    return [os.path.join(out_dir, n) for n in written]
+
+
+# Load order for CodeWalker's Project Window: textures and models before the
+# archetypes that use them, archetypes before the placement that uses them.
+ASSET_ORDER = (".ytd", ".ydr", ".ydd", ".yft", ".ybn", ".ytyp")
+
+
+def asset_files(p: Project) -> list[str]:
+    """Binary files from the project's Assets folder, so CodeWalker can show a
+    new interior's own models (they aren't in the game). Ordered for loading.
+    Skips a .ytyp/.ymap with the name we build (ours replaces it)."""
+    folder = p.assets_folder
+    if not folder or not os.path.isdir(folder):
+        return []
+    ours = {f"{ytyp_name(p)}.ytyp".lower(), f"{ymap_name(p)}.ymap".lower()}
+    found = []
+    for root, _dirs, names in os.walk(folder):
+        for n in names:
+            ext = os.path.splitext(n)[1].lower()
+            if ext in ASSET_ORDER and n.lower() not in ours:
+                found.append(os.path.join(root, n))
+    return sorted(found, key=lambda f: (ASSET_ORDER.index(os.path.splitext(f)[1].lower()),
+                                        os.path.basename(f).lower()))
+
+
+def command(frame_: list[float], files: list[str]) -> list[str]:
+    """The add-on's 'view' command as fields (see codewalker_addon/Bridge.cs)."""
+    return ["view", *(f"{v:.3f}" for v in frame_), *files]
+
+
+def send(fields: list[str]) -> bool:
+    """Sends a command to the running add-on. False if it isn't running."""
+    try:
+        with open(PIPE, "w", encoding="utf-8") as fh:
+            fh.write("\t".join(fields) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def addon_is_current(exe: str = ADDON_EXE, src_dir: str = ADDON_DIR) -> bool:
+    """True if the built add-on is newer than all its source files. Build output
+    isn't in git, so after a pull on another PC the exe can be out of date."""
+    if not os.path.isfile(exe):
+        return False
+    built = os.path.getmtime(exe)
+    for name in os.listdir(src_dir):
+        if name.endswith((".cs", ".csproj")) and os.path.getmtime(os.path.join(src_dir, name)) > built:
+            return False
+    return True
+
+
+def addon_exe(codewalker: str, dotnet: str = "dotnet") -> str:
+    """The add-on, (re)built first if needed (needs the .NET SDK)."""
+    if addon_is_current():
+        return ADDON_EXE
+    try:
+        r = subprocess.run(
+            [dotnet, "build", ADDON_DIR, "-c", "Release", "-nologo", "-v", "q",
+             f"-p:CodeWalkerDir={codewalker}"],
+            capture_output=True, text=True, timeout=600, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        raise ViewError("The CodeWalker add-on needs building, which needs the .NET SDK 8 "
+                        "or newer. See Tools > Setup check....") from ex
+    if r.returncode != 0 or not os.path.isfile(ADDON_EXE):
+        lines = [l for l in (r.stdout + r.stderr).splitlines() if "error" in l.lower()]
+        raise ViewError("Building the CodeWalker add-on failed. If CodeWalker is open, "
+                        "close it and try again.\n\n" + "\n".join(lines[:5]))
+    return ADDON_EXE
+
+
+def start(exe: str, codewalker: str, fields: list[str] | None = None,
+          embed: int | None = None) -> None:
+    """Starts the add-on. `embed` is a window handle to show CodeWalker inside
+    (MLO Studio's 3D pane). If it's already running, it gets the commands."""
+    args = [exe, "--codewalker", codewalker]
+    if embed:
+        args += ["--embed", str(embed)]
+    if fields:
+        args += [f"--{fields[0]}", *fields[1:]]
+    subprocess.Popen(args, cwd=os.path.dirname(exe), close_fds=True,
+                     creationflags=DETACHED | NO_WINDOW)
+
+
+def show(xml_files: list[str], frame_: list[float], codewalker: str,
+         assets: list[str] | None = None, embed: int | None = None) -> str:
+    """Converts and shows in CodeWalker, after any asset files (see
+    asset_files). Returns a status message. Slow (conversion, maybe a first
+    build of the add-on): call it off the UI thread."""
+    fields = command(frame_, (assets or []) + convert(xml_files, codewalker))
+    if send(fields):
+        return "Sent to CodeWalker."
+    start(addon_exe(codewalker), codewalker, fields, embed)
+    return "Starting CodeWalker... the interior shows once the world has loaded."
+
+
+def open_3d_view(codewalker: str, host: int) -> None:
+    """Shows CodeWalker inside the window `host`, starting it if needed.
+    Slow the first time (may build the add-on): call it off the UI thread."""
+    if not send(["embed", str(host)]):
+        start(addon_exe(codewalker), codewalker, embed=host)
+
+
+def say(text: str) -> bool:
+    """Shows a note over CodeWalker's view (one line)."""
+    return send(["say", " ".join(text.split())])
+
+
+def quit_codewalker() -> bool:
+    return send(["quit"])
+
+
+def embedded_window(host: int) -> int:
+    """The window shown inside `host` (CodeWalker, once it's there), or 0."""
+    if os.name != "nt" or not host:
+        return 0
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.GetWindow.restype = ctypes.c_void_p
+    user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    return user32.GetWindow(host, 5) or 0  # GW_CHILD
