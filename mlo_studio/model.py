@@ -264,6 +264,14 @@ class Project:
             c = _reverse_quad(c)
         return _reverse_quad(c) if p.flip else c
 
+    def portal_moved(self, p: Portal) -> None:
+        """After a portal's line was edited: re-detect its rooms, except on
+        imported portals. Their original links are kept, because imported room
+        boxes often overlap and detection would pick the wrong rooms. The
+        "Auto-detect" button calls detect_portal_rooms to force it."""
+        if not p.raw:
+            self.detect_portal_rooms(p)
+
     def unique_room_name(self, base: str = "room") -> str:
         names = {r.name for r in self.rooms}
         i = 1
@@ -283,6 +291,10 @@ class Project:
                     p.room_to = LIMBO
             for e in self.entities:
                 if e.room == obj.id:
+                    e.room = "auto"
+        if isinstance(obj, Portal):
+            for e in self.entities:  # its doors would otherwise be in no room at all
+                if e.id in obj.attached and e.room == UNLISTED:
                     e.room = "auto"
         if isinstance(obj, Entity):
             for pt in self.portals:

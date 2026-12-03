@@ -207,6 +207,10 @@ Anything you don't touch is kept exactly as it was. MLO Studio only rewrites
 what you change. A few things show as warnings rather than errors, because
 they were already like that in the original file.
 
+If the file holds several interiors and you want to edit a second one, import
+it from the xml_source/ file your first build wrote. Importing it from the
+original file would lose your first edit.
+
 The build writes the .ytyp with its original file name, so it replaces the
 original when your resource is loaded. It doesn't write a placement .ymap,
 because the original one already places the interior.

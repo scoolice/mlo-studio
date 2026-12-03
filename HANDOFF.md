@@ -41,8 +41,8 @@ Built and working:
   project panel (click empty space in the planner).
 - **Docs**: `README.md`, `INSTALL.txt`, the in-app beginner guide
   `mlo_studio/GUIDE.md` (F1), and the map help text (`MAP_HELP` in `app.py`).
-- **Tests**: 69 unittest tests for the non-UI modules, all passing. 3 need CodeWalker,
-  and 1 needs `MLO_STUDIO_VANILLA_DIR`.
+- **Tests**: 78 unittest tests, all passing. 3 need CodeWalker, 1 needs
+  `MLO_STUDIO_VANILLA_DIR`, and `tests/test_ui.py` needs a display.
 
 ## Direction: full MLO builder (decided Dec 2 2026)
 
@@ -149,6 +149,17 @@ escrow-protected ones), not just create new ones. Design:
   warnings ("already like this in the original file"), and the original MLO
   name (even `hash_...`) is accepted.
 - Packager: imported projects write only the .ytyp (original name, no ymap).
+- Import self-check: `import_ytyp` exports right away and compares the
+  result with the source (`xml_canon`). It warns if they differ, e.g. a prop
+  listed in two rooms.
+- No silent edits from the UI (`tests/test_ui.py`). The properties panel
+  shows full float precision and ignores focus-out when the text hasn't
+  changed. Canvas drags need 4 px of movement before anything snaps.
+  Geometry edits on imported portals keep their room links
+  (`Project.portal_moved`); only the Auto-detect button relinks them.
+  Deleting a portal sets its doors back to "auto".
+- `orig` also holds the links (portal rooms; entity room and set), so a
+  relinked item no longer counts as "unedited" in validation.
 
 Gate: `tests/test_lossless.py` (hand-written fixture, exact tree equality,
 plus edit tests). Optional checks run when available: CodeWalker binary
@@ -243,7 +254,7 @@ tests/                  test_core.py, test_cwbridge.py (stdlib unittest)
 
 ```
 python run.py                              # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v    # 69 tests, should all pass
+python -m unittest discover -s tests -v    # 78 tests, should all pass
 ```
 
 To try out exports: File > Open example project, then Export > Build FiveM

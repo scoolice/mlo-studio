@@ -44,6 +44,7 @@ class PropsPanel(ttk.Frame):
         super().__init__(master, padding=8)
         self.app = app
         self.vars = {}
+        self.shown = {}  # text last put in each field, to spot real edits
         self.obj = "unset"
 
     # field spec: (label, attr, kind, extra)
@@ -105,6 +106,7 @@ class PropsPanel(ttk.Frame):
         for w in self.winfo_children():
             w.destroy()
         self.vars = {}
+        self.shown = {}
         title, help_key, fields = self._spec(obj)
         ttk.Label(self, text=title, font=("Segoe UI", 12, "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w")
@@ -181,9 +183,12 @@ class PropsPanel(ttk.Frame):
             elif kind == "bool":
                 v.set(bool(val))
             elif kind == "float":
-                v.set(f"{val:g}")
+                # Full precision: a rounded display would edit the value on focus-out.
+                short = f"{val:g}"
+                v.set(short if float(short) == val else repr(float(val)))
             else:
                 v.set(str(val))
+            self.shown[attr] = v.get()
         if isinstance(self.obj, Entity) and hasattr(self, "room_info"):
             p = self.app.project
             self.room_info.config(text="Ends up in room: "
@@ -192,6 +197,8 @@ class PropsPanel(ttk.Frame):
     def _apply(self, attr, kind, extra=None):
         t = self._target()
         v = self.vars[attr][0]
+        if kind not in ("bool", "choice") and v.get() == self.shown.get(attr):
+            return  # nothing typed: leaving a field must not change anything
         try:
             if kind == "float":
                 new = float(v.get().replace(",", "."))
@@ -214,7 +221,7 @@ class PropsPanel(ttk.Frame):
         if isinstance(t, Entity) and attr == "archetype":
             self.app.last_archetype = new
         if isinstance(t, Portal) and attr in ("x1", "y1", "x2", "y2", "z1", "z2"):
-            self.app.project.detect_portal_rooms(t)
+            self.app.project.portal_moved(t)
         self.app.changed()
         self.refresh_values()
 

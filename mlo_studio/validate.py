@@ -229,7 +229,9 @@ def scan_resource(folder: str) -> list[Issue]:
     if ymap and mtext and "this_is_a_map" not in mtext:
         add(WARN, "Has .ymap files but fxmanifest.lua lacks this_is_a_map 'yes'.")
     if ytyp and not ymap:
-        add(WARN, "There is a .ytyp but no .ymap - nothing places the interior in the world.")
+        add(INFO, "There is a .ytyp but no .ymap. That's right if this edits an existing "
+                  "interior (its original .ymap or the game places it), otherwise nothing "
+                  "places the interior in the world.")
     if not files:
         add(ERROR, "stream/ is empty.")
     if not out:

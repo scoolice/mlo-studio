@@ -139,12 +139,19 @@ def room_values(r: Room) -> dict:
 
 def portal_values(p: Portal) -> dict:
     return dict(x1=p.x1, y1=p.y1, x2=p.x2, y2=p.y2, z1=p.z1, z2=p.z2, flip=p.flip,
-                flags=p.flags)
+                flags=p.flags, room_from=p.room_from, room_to=p.room_to)
 
 
 def entity_values(e: Entity) -> dict:
     return dict(archetype=e.archetype, x=e.x, y=e.y, z=e.z, heading=e.heading,
-                lod_dist=e.lod_dist, flags=e.flags)
+                lod_dist=e.lod_dist, flags=e.flags, room=e.room, entity_set=e.entity_set)
+
+
+def xml_canon(el):
+    """An element tree as plain data, for comparing files. Whitespace inside
+    text is collapsed: CodeWalker wraps long index lists and ignores that."""
+    return (el.tag, sorted(el.attrib.items()), " ".join((el.text or "").split()),
+            [xml_canon(c) for c in el])
 
 
 # ------------------------------------------------------------------ public API
@@ -154,6 +161,7 @@ def read_mlo_names(path: str) -> list[str]:
 
 def import_ytyp(path: str, name: str | None = None):
     root = ET.parse(path).getroot()
+    source = xml_canon(root)
     defs = _mlo_defs_in(root)
     if not defs:
         raise ValueError("No MLO archetype (CMloArchetypeDef) found in this file.")
@@ -264,6 +272,9 @@ def import_ytyp(path: str, name: str | None = None):
             e.room = rid(locs[i]) if i < len(locs) else LIMBO
             p.entities.append(e)
 
+    for e in p.entities:  # snapshot again now rooms and sets are assigned
+        e.orig = entity_values(e)
+
     # The MLO header (lists emptied) and the rest of the file, for lossless export.
     mlo = copy.deepcopy(d)
     for tag in LISTS:
@@ -284,6 +295,13 @@ def import_ytyp(path: str, name: str | None = None):
     if tilted:
         warnings.append(f"{tilted} entit{'y is' if tilted == 1 else 'ies are'} tilted. "
                         "The tilt is kept, but MLO Studio only edits the heading.")
+
+    # Self-check: exporting straight away must give back the same file.
+    from .xmlgen import build_ytyp  # here, because xmlgen imports this module
+    if xml_canon(ET.fromstring(build_ytyp(p))) != source:
+        warnings.insert(0, "MLO Studio couldn't reproduce this file exactly, so exporting "
+                           "it may change parts you didn't edit. Keep a copy of the "
+                           "original, and check the result in CodeWalker.")
     return p, warnings
 
 

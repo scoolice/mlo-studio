@@ -434,6 +434,31 @@ class Lossless(FixtureCase):
                          "new_prop")
         self.assertEqual(canon(rooms[1]), canon(self.items(self.orig, "rooms/Item")[1]))
 
+    def test_no_self_check_warning(self):
+        self.assertFalse(any("couldn't reproduce" in w for w in self.warnings), self.warnings)
+
+    def test_self_check_warns_when_not_reproducible(self):
+        # The counter listed in both rooms: MLO Studio keeps one room per prop.
+        path = os.path.join(self.tmp.name, "odd.ytyp.xml")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(FIXTURE.replace("<attachedObjects>0</attachedObjects>",
+                                     "<attachedObjects>0 4</attachedObjects>"))
+        _, w = import_ytyp(path)
+        self.assertIn("couldn't reproduce", w[0])
+
+    def test_deleting_portal_frees_its_doors(self):
+        door = self.ent("door_left")
+        self.p.remove(self.p.portals[0])
+        self.assertEqual(door.room, "auto")
+        self.assertEqual(self.p.entity_room_id(door), self.p.rooms[0].id)
+
+    def test_portal_geometry_edit_keeps_imported_links(self):
+        pt = self.p.portals[1]
+        links = (pt.room_from, pt.room_to)
+        pt.z2 = 2.0
+        self.p.portal_moved(pt)
+        self.assertEqual((pt.room_from, pt.room_to), links)
+
     def test_rename_mlo_and_rest_of_file_kept(self):
         self.p.name = "my_shop"
         out = self.export()
@@ -454,6 +479,11 @@ class ImportedValidation(FixtureCase):
         self.assertEqual(self.errors(), [])
         msgs = [i.message for i in validate_project(self.p)]
         self.assertFalse(any("unlisted_thing" in m or "door_left" in m for m in msgs), msgs)
+
+    def test_relinked_portal_is_not_treated_as_original(self):
+        pt = self.p.portals[1]
+        pt.room_to = pt.room_from
+        self.assertTrue(any("connects a room to itself" in m for m in self.errors()))
 
     def test_edited_problem_blocks_again(self):
         self.p.portals[1].x2 = self.p.portals[1].x1

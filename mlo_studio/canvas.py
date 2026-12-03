@@ -381,8 +381,11 @@ class PlanCanvas(tk.Canvas):
         return None
 
     # ---------------------------------------------------------- mouse
+    DRAG_START = 4  # pixels the mouse must move before a drag changes anything
+
     def on_down(self, ev):
         self.focus_set()
+        self._press = (ev.x, ev.y)
         wx, wy = self.s2w(ev.x, ev.y)
         p = self.project
         sel = self.app.selection
@@ -433,6 +436,11 @@ class PlanCanvas(tk.Canvas):
             return
         wx, wy = self.s2w(ev.x, ev.y)
         kind = d["kind"]
+        if kind in ("move", "resize", "pend") and not d.get("active"):
+            # A click with a little hand jitter must not snap things to the grid.
+            if math.hypot(ev.x - self._press[0], ev.y - self._press[1]) < self.DRAG_START:
+                return
+            d["active"] = True
         if kind in ("newroom", "newportal"):
             d["cur"] = self.snap_point(wx, wy)
         elif kind == "move":
@@ -495,15 +503,15 @@ class PlanCanvas(tk.Canvas):
                 p.portals.append(pt)
                 self.app.select(pt)
                 self.app.changed()
-        elif kind == "resize":
+        elif kind == "resize" and d.get("active"):
             d["obj"].normalize()
             self.app.changed()
-        elif kind == "pend":
-            p.detect_portal_rooms(d["obj"])
+        elif kind == "pend" and d.get("active"):
+            p.portal_moved(d["obj"])
             self.app.changed()
         elif kind == "move" and d["moved"]:
             if isinstance(d["obj"], Portal):
-                p.detect_portal_rooms(d["obj"])
+                p.portal_moved(d["obj"])
             self.app.changed()
         self.redraw()
 

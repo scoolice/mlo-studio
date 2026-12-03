@@ -60,6 +60,15 @@ same file, and the exact numbers.
 
 For imported interiors, the build writes the `.ytyp` with its original file
 name and no placement `.ymap`, because the original placement already exists.
+After importing, MLO Studio checks that it can reproduce the file exactly. If
+it can't (unusual hand-made files), it warns you.
+
+- Some `.ytyp` files hold several interiors. To edit a second one, import it
+  from the file your first build wrote (`xml_source/`), not from the
+  original, or the first edit is lost.
+- A project file for an imported interior contains the original file's data.
+  For Rockstar interiors that's Rockstar's data, so don't publish those
+  project files.
 
 ## Project files
 
