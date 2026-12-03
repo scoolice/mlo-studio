@@ -1,263 +1,278 @@
 # Handoff: MLO Studio
 
 Notes for the next agent (or person) working on this repo. Read this first,
-then `README.md`.
+then `README.md`. Last updated Dec 4 2026, on the owner's main PC, before
+moving development back to the laptop.
 
-## What this is
+## The owner (read before anything else)
 
-MLO Studio is a Windows desktop app for planning **FiveM MLO interiors**
-(GTA V "Map Loader Object" interiors: rooms, portals, entities, entity sets).
-It is written in **Python using only the standard library + tkinter**: no pip
-installs. That is deliberate, because the owner is a beginner and the app
-has to work with a double-click.
+- **Beginner** at MLO creation and coding. Use plain, friendly language in
+  the UI, docs and chat. Explain GTA terms. For CodeWalker, give step-by-step
+  menu paths, and check them against CodeWalker's own strings rather than
+  guessing.
+- Develops on **two PCs** (main PC and laptop) and wants **parity**: anything
+  that works on one must work on the other, from the same repo. Never
+  hard-code a machine's paths. See "Setting up a PC" below.
+- Wants to **edit existing MLOs** (Rockstar's and other creators', never
+  escrow-protected ones) as well as create new ones. Editing must never
+  silently damage files they didn't author: see "Lossless editing".
+- Current goal: replace each vanilla 24/7 store with a custom copy per
+  location that has a back door to the outside.
 
-The owner is **new to MLO creation**. Keep the UI, messages and docs plain
-and friendly, explain GTA terms, and avoid jargon in user-facing text.
+## Direction (decided Dec 4 2026)
 
-## Where things stand (Dec 2026)
+**MLO Studio is a full MLO builder. CodeWalker is now a required dependency
+and becomes its live 3D view.** The owner wanted a Hammer-style editor (the
+Source engine tool with top/front/side/3D views). The plan:
 
-Built and working:
+- MLO Studio (Python + tkinter, no pip) stays the editor: the 2D planner,
+  properties panel, validation, lossless import/export and resource building.
+- A **CodeWalker add-on** (`codewalker_addon/`, C# .NET Framework 4.8) runs the
+  user's own CodeWalker inside its process and drives it through CodeWalker's
+  public API. MLO Studio sends it the interior being edited, and CodeWalker
+  shows it live: real walls and props, rooms, portals, and a free camera.
+- **Not a fork.** CodeWalker has no plugin system, and its repo has **no
+  open-source licence** (`Notice.txt`: "Copyright dexyfex"; the MIT text in it
+  only covers bundled Neodymium code). Modifying and redistributing CodeWalker
+  is legally unclear, so never copy, patch or ship CodeWalker files. Build
+  against the user's install and load it at run time.
+- The owner first said "a new project", then decided the add-on lives **in
+  this repo**: "this is what MLO Studio will become".
 
-- **Planner** (`canvas.py`): top-down canvas. Tools are Select, Room, Portal
-  and Entity. Rooms snap to each other's walls; portals detect their rooms
-  automatically; you can drag/resize, zoom and pan, and filter by floor level.
-- **Export** (`xmlgen.py`): CodeWalker-format `.ytyp.xml` (CMloArchetypeDef)
-  and `.ymap.xml` (CMloInstanceDef).
-- **Resource builder** (`packager.py`): `fxmanifest.lua`, `stream/`,
-  `xml_source/` and `NEXT_STEPS.txt`. It copies assets from a chosen folder
-  and skips duplicate file names.
-- **Validation** (`validate.py`): live project checks (no portals, no
-  exterior portal, overlapping rooms, bad names, entities outside rooms...)
-  and a resource-folder scan (missing manifest, XML in `stream/`, oversized
-  files, `.ydr` without `.ybn`, `.ytyp` missing from the manifest...).
-- **CodeWalker bridge** (`cwbridge.py`): import an MLO from a CodeWalker
-  `.ytyp.xml`, import placement from a `.ymap.xml`, and parse coordinates
-  from the clipboard (`vector3(...)`, `vector4(...)`, `x, y, z`...).
-- **World view + map underlay** (`canvas.py` + `app.py`, "Map" menu): load a
-  north-up top-down PNG (a CodeWalker screenshot), calibrate it with two
-  reference points of known world X/Y, then draw rooms over the real
-  building. The interior is drawn rotated by its heading at its world
-  position. "Paste position from CodeWalker" and "Copy position" are in the
-  project panel (click empty space in the planner).
-- **Docs**: `README.md`, `INSTALL.txt`, the in-app beginner guide
-  `mlo_studio/GUIDE.md` (F1), and the map help text (`MAP_HELP` in `app.py`).
-- **Tests**: 78 unittest tests, all passing. 3 need CodeWalker, 1 needs
-  `MLO_STUDIO_VANILLA_DIR`, and `tests/test_ui.py` needs a display.
+Earlier, on Dec 2, the owner rejected a pivot to a "sizing companion" for
+SwisserAI's builder. Don't remove builder features.
 
-## Direction: full MLO builder (decided Dec 2 2026)
+## Setting up a PC (main PC and laptop must match)
 
-The owner looked at **SwisserAI's FiveM Interior Builder**
-(https://ai.swisser.dev/fivem-mlo-builder) and an earlier proposal to turn
-MLO Studio into a lean "sizing companion" for it. They chose to keep MLO
-Studio a **full MLO builder** instead: keep and grow the room, portal,
-entity and export features, and make the exported files correct. Don't
-remove features or build SwisserAI export.
+| Need | For | Notes |
+|---|---|---|
+| Python 3.10+ with tkinter | the app and tests | main PC has 3.14, laptop had 3.15 |
+| CodeWalker 3.0 (dev48 tested) | conversion, add-on, tools | unzip anywhere; open it once and pick the GTA V folder |
+| GTA V (legal copy) | tools that read game files, the vanilla gate, the add-on's 3D view | the laptop may not have it; see "Without GTA V" |
+| .NET SDK 8+ and the .NET Framework 4.8 targeting pack | building the add-on | the targeting pack comes with Visual Studio's ".NET desktop" workload, or the "Developer Pack" download. Main PC has SDK 8.0 and 10.0 plus VS 2022/18 Community. |
+| Windows PowerShell 5.1 | conversion and tools | built into Windows |
 
-## Suggested next tasks (in priority order)
+How each machine finds things (nothing is hard-coded):
 
-1. **Test in game**: `build/mlostudio_test/` (see "Verified" below).
-2. **Measuring tape tool**: click-drag to measure a distance (and angle) in
-   metres, in local and world view.
-3. **"Outline building" mode**: trace a building footprint (polygon) over the
-   map underlay and show its width, depth and area. Optionally turn the
-   outline into rooms.
-4. **Undo/redo** first. It matters most for a full builder.
-5. **Document the map features** in `README.md` and `GUIDE.md`. Right now
-   they are only explained in the in-app "Map > How do I get a map image?"
-   text.
-6. Undo/redo: see 4 (there is none yet; Delete is permanent until you reload).
-7. **Commit UI smoke tests.** The earlier ones were throwaway scripts. They
-   built `App()`, stubbed `messagebox`/`filedialog`, drove the canvas with
-   `event_generate`, and checked the results. Turning them into
-   `tests/test_ui.py` would catch regressions (skip the test if no display
-   is available).
+- **CodeWalker folder**, first match wins: `--codewalker`/`-CodeWalker`
+  argument; `CODEWALKER_DIR` env var; MLO Studio's setting
+  (`%APPDATA%\MLO Studio\settings.json` → `codewalker_folder`, set in the app
+  with Tools > Set CodeWalker folder...); a `CodeWalker*` folder next to the
+  repo folder. On the main PC it is `..\CodeWalker30_dev48`.
+- **GTA V folder**: `-Gta` argument, `GTA5_DIR` env var, then the folder
+  CodeWalker was set up with. That is read from CodeWalker's
+  `%LOCALAPPDATA%\dexyfex_software\CodeWalker.exe_*\*\user.config`, setting
+  `GTAFolder`.
+- Recommended once per PC: `setx CODEWALKER_DIR "C:\path\to\CodeWalker"`.
+  The add-on's build needs it (or `-p:CodeWalkerDir=...`).
 
-## Verified against CodeWalker and vanilla data (Dec 3 2026)
+Files that don't travel through git (copy them by hand, or regenerate):
 
-On the owner's main PC (CodeWalker 3.0 dev48 is at
-`..\CodeWalker30_dev48`, GTA V at `E:\SteamLibrary\steamapps\common\Grand Theft Auto V`)
-`CodeWalker.Core.dll` was loaded from PowerShell 5.1 (`UnsafeLoadFrom`) to:
+- `imports/` (gitignored): the owner's imported Rockstar interiors, e.g.
+  `imports/vinewood 247.mlo.json`, `v_int_66.ytyp.xml` and
+  `hw1_02_interior_v_shop_247_milo_.ymap.xml`. Project files contain Rockstar
+  XML, so they must never be committed. Regenerate with `tools/exportxml.ps1`.
+- The vanilla test set for `MLO_STUDIO_VANILLA_DIR`: regenerate with
+  `tools/dumpvanilla.ps1 -Out <dir>`, then set `MLO_STUDIO_VANILLA_DIR=<dir>\ytyp`.
+- `build/` (gitignored): built resources.
 
-- **Round-trip our XML** (`XmlMeta.GetData` -> binary -> `MetaXml.GetXml`).
-  This found that portal `corners` written as `content="vector3_array"` lost
-  X/Y; CodeWalker wants `<Item>x, y, z, w</Item>`. Fixed in `xmlgen.py`, and
-  `cwbridge.py` now reads that text form (real CodeWalker exports use it).
-- **Dump 91 vanilla MLOs** (read-only) and compare:
-  - Rotation: confirmed. CodeWalker's `MloInstanceData.CreateYmapEntities`
-    gives the same world position and heading our model predicts (instance
-    quaternion stored as-is; MLO entity rotations stored inverted).
-  - Portal winding: exterior portals face from `roomFrom` towards `roomTo`
-    (89 of 90 decidable). Inner portals have no convention (17 vs 15).
-    `Project.portal_corners` now winds automatically by this rule; the drawn
-    direction no longer matters, and "Flip facing" reverses the result.
-  - Every vanilla MLO uses `assetType ASSET_TYPE_ASSETLESS`, and every MLO
-    entity uses `LODTYPES_DEPTH_ORPHANHD`. Both are now the defaults.
-  - Kept on purpose: ymap `contentFlags=9`, because CodeWalker's own
-    `CalcFlags()` leaves it unchanged (vanilla's 73 adds 64, which goes with
-    `physicsDictionaries`). Also kept: our computed MLO bbox (vanilla leaves
-    it zero), limbo bounds of 0, and room flags 0 (vanilla often uses
-    96/111; meaning unknown).
-  - Importer: all 91 vanilla MLOs import without errors. Horizontal portals
-    (stairwells) were being imported silently as zero-height lines; they
-    now trigger the warning.
-- **Timecycles**: all six names in `TIMECYCLE_EXAMPLES` exist in the game's
-  `timecycle_mods_*.xml`.
-
-Still open: nothing has been tested **in game** yet. A test resource built
-with binary files lives in `build/mlostudio_test/` (gitignored).
-
-**Automatic conversion** (owner approved, Dec 3 2026): `cwconvert.py` runs a
-small PowerShell 5.1 script that loads `CodeWalker.Core.dll` and calls
-`XmlMeta.GetData`. It loads each result back with `YtypFile`/`YmapFile`
-before writing it. `build_resource(p, out, codewalker=folder)` converts into
-`stream/` after copying assets. On any failure it logs the failure and falls
-back to the manual `NEXT_STEPS.txt`. If it doesn't convert but older binaries
-are in `stream/`, it warns that they are out of date. The CodeWalker folder
-and the on/off switch are saved per user in `%APPDATA%\MLO Studio\settings.json`,
-not in the project. The first build auto-detects the folder
-(`find_codewalker`). `tests/test_cwconvert.py` runs a real conversion only
-when CodeWalker is found, or when `MLO_STUDIO_CODEWALKER` points to it.
-Gotchas: PowerShell 5.1 can't call generic methods
-(`GetFile[T]`), so use `ExtractFile` + `Load(bytes, entry)`. Use
-`UnsafeLoadFrom`, because the DLL comes from a downloaded zip.
-
-## Lossless editing of existing MLOs (Dec 3 2026)
-
-The owner wants to edit existing MLOs (Rockstar's and other people's, but not
-escrow-protected ones), not just create new ones. Design:
-
-- Imported Room/Portal/Entity/EntitySet keep their original XML in `.raw` and
-  their editable values at import time in `.orig`. `xmlgen.build_mlo_element`
-  patches the raw element and rewrites a field only when its value differs
-  from `.orig`. Unchanged float text (9 significant digits, `NaN` corner `w`,
-  `3.40282347E+38` limbo boxes) is kept exactly.
-- Fields that point at other items by index are always recomputed:
-  room/portal `attachedObjects`, set `locations`, `portalCount` and
-  `roomFrom`/`roomTo`.
-- `Project.mlo_raw` holds the MLO header (its lists emptied, timecycle
-  modifiers kept). `limbo_raw` holds room 0. `file_raw` holds the whole
-  CMapTypes with a `MloStudioSlot` where the MLO goes, so other archetypes
-  and MLOs in the file survive. `ytyp_name` keeps the source file name.
-- Doors: `Portal.attached` is an ordered list of entity ids. Vanilla often
-  lists them out of order (e.g. "222 221"), and those entities are in no
-  room's list. `UNLISTED` marks entities in no list at all.
-- Imported entity rooms are pinned (never "auto"), because vanilla room
-  boxes overlap.
-- Changing the heading of a tilted entity rotates the original quaternion
-  about Z, so the tilt is kept.
-- Validation: errors on imported items that haven't been edited become
-  warnings ("already like this in the original file"), and the original MLO
-  name (even `hash_...`) is accepted.
-- Packager: imported projects write only the .ytyp (original name, no ymap).
-- Import self-check: `import_ytyp` exports right away and compares the
-  result with the source (`xml_canon`). It warns if they differ, e.g. a prop
-  listed in two rooms.
-- No silent edits from the UI (`tests/test_ui.py`). The properties panel
-  shows full float precision and ignores focus-out when the text hasn't
-  changed. Canvas drags need 4 px of movement before anything snaps.
-  Geometry edits on imported portals keep their room links
-  (`Project.portal_moved`); only the Auto-detect button relinks them.
-  Deleting a portal sets its doors back to "auto".
-- `orig` also holds the links (portal rooms; entity room and set), so a
-  relinked item no longer counts as "unedited" in validation.
-
-Gate: `tests/test_lossless.py` (hand-written fixture, exact tree equality,
-plus edit tests). Optional checks run when available: CodeWalker binary
-equality, and every MLO in `MLO_STUDIO_VANILLA_DIR` (a folder of CodeWalker
-.ytyp.xml exports; Rockstar files are never committed). The 91 vanilla MLOs
-from 60 base-game ytyps all pass, and give byte-identical binaries through
-CodeWalker. CodeWalker itself is a fixed point on those files
-(XML -> binary -> XML gives the same text).
-
-Not done yet: opening binary .ytyp / game RPFs directly, real names instead
-of `hash_...` (needs CodeWalker's name index), editing horizontal portals,
-tilt, extensions and timecycle modifiers in the UI, and a lossless ymap
-round trip (placement ymaps are read, not rewritten).
-
-## Previously unverified (kept for history)
-
-None of the output has been loaded into **CodeWalker or the game** yet. The
-owner's main PC has CodeWalker; the laptop this was built on doesn't. Treat
-these as assumptions to check:
-
-- **Rotation conventions** (`xmlgen.py`): entities inside the MLO archetype
-  are written with the *conjugate* quaternion; the MLO instance in the ymap
-  is written *non-inverted*. `cwbridge.py` mirrors this when importing.
-  If imported or exported headings come out mirrored in CodeWalker, this is
-  the place to fix, in both files.
-- **Portal corner winding** (SUPERSEDED: now automatic, see "Verified" above).
-  Originally corners were written top-left, top-right,
-  bottom-right, bottom-left along the portal line. There is a per-portal
-  "Flip facing" toggle in case the winding needs reversing. Nobody has
-  checked which order the game wants.
-- **Defaults** written into the XML: entity `flags=1572864`, ymap
-  `contentFlags=9`, limbo room bounds of 0, `exteriorVisibiltyDepth=-1`
-  (spelled the way GTA spells it), and `lodDist` defaults. All are taken
-  from knowledge of community MLOs, not tested.
-- **Importer format coverage**: `cwbridge.py` has only been tested on this
-  app's own output plus a hand-made variant (portal corners as `<Item x y z/>`
-  children). Try it on real CodeWalker exports of existing MLOs.
-- The example timecycle names in `TIMECYCLE_EXAMPLES` (`app.py`) are believed
-  to exist but haven't been checked.
-- The app has been shown to the owner and run on the laptop (Windows 11,
-  Python 3.15, Tk 9.0). It has not been run on the main PC yet.
-
-## Code map
-
-```
-run.py                  entry point (adds repo dir to sys.path, calls app.main)
-MLO Studio.bat          double-click launcher (pythonw, falls back to python)
-mlo_studio/
-  model.py              dataclasses: Project, Room, Portal, Entity, EntitySet;
-                        JSON save/load; room lookup; portal room detection
-  xmlgen.py             build_ytyp / build_ymap (CodeWalker XML)
-  packager.py           build_resource: FiveM resource folder
-  validate.py           validate_project, scan_resource -> list[Issue]
-  cwbridge.py           read_mlo_names, import_ytyp, apply_ymap_placement,
-                        parse_coords
-  cwconvert.py          optional XML -> binary via CodeWalker.Core.dll;
-                        per-user settings (CodeWalker folder, on/off)
-  canvas.py             PlanCanvas: drawing, hit testing, mouse tools,
-                        world view transforms, map underlay rendering
-  app.py                App (main window, menus, file I/O, export, map,
-                        CodeWalker import), PropsPanel, CoordDialog,
-                        ChoiceDialog, help texts
-  GUIDE.md              beginner guide shown with F1
-tests/                  test_core.py, test_cwbridge.py (stdlib unittest)
-```
-
-## Conventions and gotchas
-
-- **Coordinates**: the model stores MLO-*local* metres (X east, Y north,
-  Z up). Rooms are axis-aligned boxes in local space, which is how GTA
-  stores room bounds. World placement is `Project.pos_x/y/z` + `heading`
-  (degrees, counter-clockwise, 0 = +Y).
-- **Canvas naming**: in `canvas.py`, `w2s`/`s2w` convert between *local*
-  coordinates and screen pixels (the "w" is historical). `l2d`/`d2l` convert
-  local <-> display (display = world when `world_view` is on). `d2s`/`s2d`
-  convert display <-> screen.
-- **Map underlay**: Tk can't rotate or smoothly scale images. So the image
-  is always drawn north-up in world space, and when a map is shown, zoom
-  snaps to whole-number image scales (`UL_STEPS`). Only PNG/GIF are
-  supported (Tk's built-in formats).
-- **Rooms in the ytyp**: index 0 is always `limbo` (the outside). In the
-  model, `LIMBO == ""` is the room id that means outside/limbo.
-- Entities in an entity set are written under `entitySets`, not in the main
-  `entities` list. Each room's `attachedObjects` indexes the main list only.
-- Project files are `*.mlo.json`. New `Project` fields need defaults so
-  older files still load (`Project.from_dict` passes keys straight through).
-- **No third-party dependencies.** If one becomes unavoidable (e.g. Pillow
-  for rotating map images), make it optional with a fallback, and ask the
-  owner first.
+Without GTA V (likely the laptop): the app, the 2D editor, import/export from
+XML files and most tests work. CodeWalker can still convert XML to binary.
+The tools in `tools/`, the vanilla gate and the add-on's world view need the
+game.
 
 ## How to run and test
 
 ```
-python run.py                              # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v    # 78 tests, should all pass
+python run.py                                  # or double-click "MLO Studio.bat"
+python -m unittest discover -s tests -v        # 81 tests
+set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
+dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
+codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
 ```
 
-To try out exports: File > Open example project, then Export > Build FiveM
-resource. Running Tools > Check resource folder on a fresh build shows two
-expected errors (the binary `.ytyp` is missing and `stream/` is empty) until
-the XML is converted in CodeWalker and assets are added.
+Test notes: 3 tests need CodeWalker, 1 needs `MLO_STUDIO_VANILLA_DIR`, and
+`tests/test_ui.py` needs a display. On Dec 4, with all of them available on
+the main PC, all 81 passed. The add-on logs to
+`%TEMP%\MLO Studio\codewalker_addon.log`.
+
+## Where things stand
+
+Branch `lossless-mlo-editing` (on top of `codewalker-verification-and-autoconvert`,
+both ahead of `main`, no PRs yet) holds all of the work below.
+
+Built and working:
+
+- **Planner** (`canvas.py`): top-down editing with the Select, Room, Portal
+  and Entity tools; snapping; floor-level filter; world view with a map
+  underlay that you calibrate with two known points.
+- **Export** (`xmlgen.py`): CodeWalker XML `.ytyp.xml` and `.ymap.xml`.
+- **Resource builder** (`packager.py`), with **automatic XML → binary
+  conversion** through CodeWalker (`cwconvert.py`).
+- **Validation** (`validate.py`), for the project and a resource folder.
+- **Lossless import/edit of existing MLOs** (`cwbridge.py` + `xmlgen.py`):
+  see below.
+- **Rooms drawn where their walls are** (Dec 4): Rockstar's stored room boxes
+  are unreliable. Across 91 vanilla MLOs, 300 of 316 rooms disagree with
+  their wall models, often by more than 10 m, and many contain none of their
+  own props. The game doesn't use them to find the room. On import,
+  `_rooms_from_walls` unions the bounding boxes of entities in that room
+  whose archetype is defined in the same file (walls and floors). If that
+  differs from the stored box by more than 0.5 m, the room is shown there.
+  The stored box is kept in `Room.file_box` and is rewritten only if the room
+  is edited (`xmlgen._room_el`). The result is still a box: real wall
+  outlines need the models (see next tasks).
+- **CodeWalker add-on prototype** (`codewalker_addon/`): it opens the user's
+  CodeWalker and flies the camera to `--goto x y z`. Verified on the main PC.
+- **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
+  - `findmlo.ps1` finds which `.ytyp` defines an interior and which placement
+    ymaps put interiors near a position;
+  - `exportxml.ps1` is the same as RPF Explorer's Export XML;
+  - `dumpmesh.ps1` dumps an archive's `.ydr` models as JSON (vertices and
+    triangles);
+  - `dumpvanilla.ps1` builds the vanilla test set;
+  - `render4.py` is a dev-only 4-view PNG renderer and needs Pillow and
+    numpy.
+
+## Suggested next tasks (in order)
+
+1. **"View in CodeWalker" from MLO Studio.** A button or menu item that starts
+   the add-on (or reuses a running one) and sends it the current interior:
+   its position, and the `.ytyp`/`.ymap` built to a temp folder. The add-on
+   loads them into a CodeWalker project (`ProjectForm.OpenFiles`,
+   `AddYtypToProject`, `AddYmapToProject`) and flies there.
+2. **Live updates.** MLO Studio pushes changes as they happen, over a local
+   named pipe or TCP on localhost. The add-on applies them to the loaded
+   archetype and instance, and redraws. CodeWalker's public API includes
+   `ProjectForm.NewMloRoom/NewMloPortal/NewMloEntity`, `SetYtypHasChanged`,
+   `WorldForm.SelectObject`, `GoToPosition` and `ShowSubtitle`. Check
+   `MloInstanceData` for how CodeWalker rebuilds an instance after edits.
+3. **Selection sync both ways**: click in CodeWalker and the item is selected
+   in MLO Studio, and the reverse.
+4. **Separate copy per location** (the owner's 24/7 goal):
+   - give the copy a new MLO name and a new `.ytyp` file name;
+   - write a replacement placement ymap with the same file name as the
+     vanilla one, pointing at the copy.
+   - Open question: the game has several copies of each 24/7 placement ymap
+     (the base one in `x64j.rpf`, a `hei_` copy in mpheist, and patchday
+     copies). Which one FiveM actually loads must be tested in game, or the
+     store could appear twice.
+5. The back door itself needs the wall and collision cut in Blender (Sollumz),
+   plus the building's exterior model. MLO Studio can add the portal and the
+   door prop. Guide the owner through the Blender part.
+6. Older ideas: undo/redo, a measuring tape, an "outline building" mode,
+   documenting the map features in README/GUIDE.
+
+Not tested **in game** yet: everything. That includes whether a same-named
+`.ytyp` streamed by a resource overrides Rockstar's. A test resource can be
+built into `build/`.
+
+## The 24/7 the owner is working on (facts found Dec 3–4)
+
+- Interior `v_shop_247`, defined in
+  `x64h.rpf\levels\gta5\interiors\v_int_66.rpf\v_int_66.ytyp`, which holds only
+  this MLO.
+- **One shared interior used at 9 locations.** Editing `v_int_66.ytyp`
+  changes all of them. The owner's store (Vinewood, Clinton Ave) is placed by
+  `x64j.rpf\levels\gta5\_citye\hollywood_01\hollywood_metadata.rpf\hw1_02_interior_v_shop_247_milo_.ymap`
+  at 376.1398, 329.2645, 102.5663, quaternion z -0.1229 w 0.9924
+  (heading -14.11°).
+- Rooms: `V_66_ShopRm` (shop floor) and `V_66_BackRm` (stockroom, behind it at
+  local Y 1.8–5.6). The shop front is at local Y -5.58, where the door and
+  three windows are. Portal 2 is a flat portal over the whole shop floor.
+- Its models are in the same `v_int_66.rpf` (`v_66_*.ydr`, collision
+  `v_shop_247.ybn` / `hi@v_shop_247.ybn`).
+
+## Lossless editing of existing MLOs
+
+Hard requirement: an unedited import exports **identical** to the source,
+and an edit rewrites only what changed.
+
+- Imported Room/Portal/Entity/EntitySet keep their original XML in `.raw` and
+  their editable values in `.orig`. `xmlgen.build_mlo_element` patches the
+  raw element and rewrites a field only when its value differs from `.orig`.
+- Index fields are always recomputed: `attachedObjects`, set `locations`,
+  `portalCount`, `roomFrom`/`roomTo`.
+- `Project.mlo_raw` holds the MLO header, `limbo_raw` holds room 0, and
+  `file_raw` holds the whole file with a `MloStudioSlot`, so other archetypes
+  survive. `ytyp_name` keeps the source file name.
+- Doors use the ordered `Portal.attached`. `UNLISTED` marks entities in no
+  room's list. Imported entity rooms are pinned. Tilted entities keep their
+  tilt when only the heading is edited.
+- Validation turns errors on unedited imported items into warnings. Imported
+  projects build only the `.ytyp` (original name, no ymap).
+- The import self-check exports right away, compares the result and warns if
+  it differs. The UI never edits silently (`tests/test_ui.py`).
+- **Gate**: `tests/test_lossless.py`. It always runs the fixture tests, plus
+  CodeWalker binary equality when CodeWalker is found, plus every MLO in
+  `MLO_STUDIO_VANILLA_DIR`. All 91 vanilla MLOs pass, and CodeWalker turns
+  the source and the export into identical bytes. Keep it green.
+
+Not done: opening binary files directly; editing horizontal portals, tilt,
+extensions and timecycle modifiers in the UI; a lossless ymap round trip.
+
+## Verified facts about the formats (Dec 3 2026, CodeWalker + game data)
+
+- Portal corners: CodeWalker reads `<Item>x, y, z, w</Item>` (the
+  `vector3_array` form lost X/Y).
+- Rotation: the MLO instance quaternion is stored as-is, and entities inside
+  the MLO are stored inverted (conjugate). Confirmed with
+  `MloInstanceData.CreateYmapEntities`.
+- Portal winding: the normal points from roomFrom to roomTo, and exterior
+  portals are written room → limbo. Winding is automatic; "Flip facing"
+  reverses it.
+- Defaults: vanilla uses `ASSET_TYPE_ASSETLESS` for MLOs and
+  `LODTYPES_DEPTH_ORPHANHD` for MLO entities. Timecycle examples exist in the
+  game.
+- Names: an RPF Explorer export shows real names because CodeWalker learns
+  them from file names. `tools/cwenv.ps1` does the same with
+  `JenkIndex.Ensure`. A few names (timecycles, extensions) still come out as
+  `hash_...`, because CodeWalker loads those from other game data. That's
+  harmless: hash and name give the same binary.
+
+## Code map
+
+```
+run.py, MLO Studio.bat      entry points
+mlo_studio/
+  model.py                  Project, Room, Portal, Entity, EntitySet; JSON save/load
+  xmlgen.py                 build_ytyp / build_ymap (lossless patching of raw XML)
+  cwbridge.py               import_ytyp (+ _rooms_from_walls), apply_ymap_placement, parse_coords
+  cwconvert.py              XML -> binary via CodeWalker.Core; per-user settings
+  packager.py               build_resource (FiveM resource folder)
+  validate.py               validate_project, scan_resource
+  canvas.py                 PlanCanvas (2D editor)
+  app.py                    main window, menus, PropsPanel, dialogs, help text
+  GUIDE.md                  beginner guide (F1); has "Editing an interior that already exists"
+codewalker_addon/           C# net48 add-on that drives the user's CodeWalker
+tools/                      PowerShell + Python helpers for game files (cwenv.ps1 is shared)
+tests/                      test_core, test_cwbridge, test_cwconvert, test_lossless, test_ui
+```
+
+## Conventions and gotchas
+
+- Coordinates: the model stores MLO-local metres (X east, Y north, Z up).
+  World placement is `pos_x/y/z` + `heading` (degrees, counter-clockwise,
+  0 = +Y). Room index 0 in a ytyp is always `limbo`; in the model `LIMBO == ""`.
+- New dataclass fields need defaults, so older `*.mlo.json` files still load.
+- **No third-party dependencies in the app.** Pillow and numpy are fine in
+  dev-only tools. Ask the owner before adding one to the app.
+- **PowerShell 5.1**:
+  - it can't call generic methods, so use `ExtractFile` + `Load(bytes, entry)`;
+  - load DLLs with `UnsafeLoadFrom`;
+  - return byte arrays as `return ,($bytes)`;
+  - **variable names ignore case**, so `$rpf` overwrites a `[string]$Rpf`
+    parameter.
+- **CodeWalker settings are stored per program file.** Started from the
+  add-on, CodeWalker wouldn't find its GTA folder or key, so the add-on copies
+  them from CodeWalker.exe's `user.config` into
+  `CodeWalker.Properties.Settings` (via reflection) before opening the world.
+- CodeWalker dev48 targets .NET Framework **4.8** (its `.exe.config` says
+  4.7.2, but its assemblies need 4.8).
+- The add-on must set `AssemblyResolve` and the working directory (so
+  CodeWalker finds `Shaders\`) **before** any CodeWalker type is touched. Keep
+  CodeWalker types out of `Main`.
+- `WorldForm.GoToPosition` called before the world finishes loading gets
+  reset. The add-on retries until the camera stays.
+- Rockstar room boxes (`bbMin`/`bbMax`) are unreliable, so don't use them for
+  geometry decisions. Use wall models or portals.

@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    MLO Studio's CodeWalker add-on. It runs the user's own CodeWalker install
+    in-process and drives it. No CodeWalker files are copied or shipped.
+
+    Build:  dotnet build codewalker_addon -c Release
+    It needs the CodeWalker folder (with CodeWalker.exe) to compile against:
+    set the CODEWALKER_DIR environment variable once per PC, or pass
+    -p:CodeWalkerDir="C:\path\to\CodeWalker".
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>  <!-- CodeWalker 3.0 dev48 is built for 4.8 -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>MloStudio.CodeWalker</AssemblyName>
+    <RootNamespace>MloStudio.CodeWalker</RootNamespace>
+    <CodeWalkerDir Condition="'$(CodeWalkerDir)' == ''">$(CODEWALKER_DIR)</CodeWalkerDir>
+  </PropertyGroup>
+
+  <Target Name="CheckCodeWalkerDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(CodeWalkerDir)\CodeWalker.exe')"
+           Text="CodeWalker not found at '$(CodeWalkerDir)'. Set CODEWALKER_DIR to the folder with CodeWalker.exe, or pass -p:CodeWalkerDir=..." />
+  </Target>
+
+  <ItemGroup>
+    <!-- Private=false: never copy CodeWalker's files into our output. -->
+    <Reference Include="CodeWalker"><HintPath>$(CodeWalkerDir)\CodeWalker.exe</HintPath><Private>false</Private></Reference>
+    <Reference Include="CodeWalker.Core"><HintPath>$(CodeWalkerDir)\CodeWalker.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SharpDX.Mathematics"><HintPath>$(CodeWalkerDir)\SharpDX.Mathematics.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Configuration" />
+    <!-- Fallback CodeWalker folder for when nothing else is set at run time. -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>CodeWalkerDir</_Parameter1>
+      <_Parameter2>$(CodeWalkerDir)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

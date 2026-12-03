@@ -8,3 +8,7 @@ build/
 
 # Your own imports of other people's / Rockstar interiors (not ours to commit)
 imports/
+
+# CodeWalker add-on build output
+codewalker_addon/bin/
+codewalker_addon/obj/
