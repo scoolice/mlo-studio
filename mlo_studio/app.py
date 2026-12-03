@@ -1,0 +1,1076 @@
+"""MLO Studio main window."""
+from __future__ import annotations
+
+import math
+import os
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from .model import Project, Room, Portal, Entity, EntitySet, LIMBO, example_project
+from .canvas import PlanCanvas
+from .xmlgen import build_ytyp, build_ymap, ymap_name
+from .packager import build_resource
+from .validate import validate_project, scan_resource, ERROR, WARN, INFO
+from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
+
+APP_NAME = "MLO Studio"
+TIMECYCLE_EXAMPLES = ["int_GasStation", "int_Hospital_Blue", "INT_garage",
+                      "int_motelroom", "int_clotheslow_large", "INT_NO_fogALPHA"]
+TOOLS = [("select", "Select / move  (S)"), ("room", "Draw room  (R)"),
+         ("portal", "Draw portal  (P)"), ("entity", "Place entity  (E)")]
+TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "e": "entity"}
+SEV_ICON = {ERROR: "✖ error", WARN: "⚠ warning", INFO: "ℹ info"}
+
+HELP_TEXT = {
+    "room": "Rooms are boxes the game uses to decide what to draw. Make each one "
+            "match a real room in your model. Rooms must not overlap.",
+    "portal": "Portals are the openings (doors, windows, archways) between rooms, or "
+              "between a room and the outside. The game only draws what you can see "
+              "through portals. Draw them exactly on the shared wall.",
+    "entity": "Entities are the models placed inside the interior: your shell "
+              "(walls/floor) and props. The archetype is the model name (file name "
+              "without .ydr). Entities in an entity set can be toggled by scripts.",
+    "project": "Click empty space to see these settings. Position is where the "
+               "interior's origin (0,0,0) goes in the GTA world - get it from "
+               "CodeWalker or an in-game coords script.",
+}
+
+
+class PropsPanel(ttk.Frame):
+    """Form editor for the selected object (or the project when nothing is selected)."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.vars = {}
+        self.obj = "unset"
+
+    # field spec: (label, attr, kind, extra)
+    def _spec(self, obj):
+        p = self.app.project
+        if isinstance(obj, Room):
+            return "Room", "room", [
+                ("Name", "name", "str", None),
+                ("West X", "x1", "float", None), ("South Y", "y1", "float", None),
+                ("East X", "x2", "float", None), ("North Y", "y2", "float", None),
+                ("Floor Z", "z1", "float", None), ("Ceiling Z", "z2", "float", None),
+                ("Timecycle", "timecycle", "combo_free", TIMECYCLE_EXAMPLES),
+                ("Floor level", "floor_id", "int", None),
+                ("Flags (advanced)", "flags", "int", None),
+            ]
+        if isinstance(obj, Portal):
+            rooms = [(p.room_label(LIMBO), LIMBO)] + [(r.name, r.id) for r in p.rooms]
+            return "Portal", "portal", [
+                ("From room", "room_from", "choice", rooms),
+                ("To room", "room_to", "choice", rooms),
+                ("Start X", "x1", "float", None), ("Start Y", "y1", "float", None),
+                ("End X", "x2", "float", None), ("End Y", "y2", "float", None),
+                ("Bottom Z", "z1", "float", None), ("Top Z", "z2", "float", None),
+                ("Flip facing", "flip", "bool", None),
+                ("Flags (advanced)", "flags", "int", None),
+            ]
+        if isinstance(obj, Entity):
+            sets = [("(none - always shown)", "")] + [(s.name, s.name) for s in p.entity_sets]
+            rooms = ([("(auto - by position)", "auto"), (p.room_label(LIMBO), LIMBO)]
+                     + [(r.name, r.id) for r in p.rooms])
+            return "Entity", "entity", [
+                ("Model (archetype)", "archetype", "str", None),
+                ("X", "x", "float", None), ("Y", "y", "float", None),
+                ("Z", "z", "float", None),
+                ("Heading (deg)", "heading", "float", None),
+                ("Room", "room", "choice", rooms),
+                ("Entity set", "entity_set", "choice", sets),
+                ("LOD distance", "lod_dist", "float", None),
+                ("Flags (advanced)", "flags", "int", None),
+            ]
+        return "Project", "project", [
+            ("MLO name", "name", "str", None),
+            ("Resource name", "resource_name", "str", None),
+            ("World X", "pos_x", "float", None), ("World Y", "pos_y", "float", None),
+            ("World Z", "pos_z", "float", None),
+            ("Heading (deg)", "heading", "float", None),
+            ("LOD distance", "lod_dist", "float", None),
+            ("Assets folder", "assets_folder", "folder", None),
+        ]
+
+    def show(self, obj):
+        if obj is self.obj:
+            self.refresh_values()
+            return
+        self.obj = obj
+        for w in self.winfo_children():
+            w.destroy()
+        self.vars = {}
+        title, help_key, fields = self._spec(obj)
+        ttk.Label(self, text=title, font=("Segoe UI", 12, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(self, text=HELP_TEXT[help_key], wraplength=300, foreground="#666",
+                  justify="left").grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
+        row = 2
+        for label, attr, kind, extra in fields:
+            ttk.Label(self, text=label).grid(row=row, column=0, sticky="w", pady=2)
+            self._make_field(row, attr, kind, extra)
+            row += 1
+        self.columnconfigure(1, weight=1)
+
+        if isinstance(obj, Portal):
+            ttk.Button(self, text="Auto-detect rooms from position",
+                       command=self._redetect).grid(row=row, column=0, columnspan=3,
+                                                    sticky="ew", pady=(8, 0))
+            row += 1
+        if isinstance(obj, Entity):
+            self.room_info = ttk.Label(self, foreground="#666")
+            self.room_info.grid(row=row, column=0, columnspan=3, sticky="w", pady=(6, 0))
+            row += 1
+        if obj is None:
+            pos = ttk.Frame(self)
+            pos.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+            ttk.Button(pos, text="Paste position from CodeWalker",
+                       command=self.app.paste_position).pack(side="left", fill="x", expand=True)
+            ttk.Button(pos, text="Copy position",
+                       command=self.app.copy_position).pack(side="left", padx=(4, 0))
+            row += 1
+            self._entity_sets_editor(row)
+        if obj is not None:
+            ttk.Button(self, text="Delete  (Del)", command=self.app.delete_selected).grid(
+                row=row + 1, column=0, columnspan=3, sticky="ew", pady=(14, 0))
+        self.refresh_values()
+
+    def _make_field(self, row, attr, kind, extra):
+        if kind == "bool":
+            v = tk.BooleanVar()
+            ttk.Checkbutton(self, variable=v, command=lambda: self._apply(attr, kind)).grid(
+                row=row, column=1, sticky="w")
+        elif kind == "choice":
+            v = tk.StringVar()
+            cb = ttk.Combobox(self, textvariable=v, values=[l for l, _ in extra], state="readonly")
+            cb.grid(row=row, column=1, columnspan=2, sticky="ew")
+            cb.bind("<<ComboboxSelected>>", lambda e: self._apply(attr, kind, extra))
+        elif kind == "combo_free":
+            v = tk.StringVar()
+            cb = ttk.Combobox(self, textvariable=v, values=extra)
+            cb.grid(row=row, column=1, columnspan=2, sticky="ew")
+            cb.bind("<<ComboboxSelected>>", lambda e: self._apply(attr, kind))
+            cb.bind("<Return>", lambda e: self._apply(attr, kind))
+            cb.bind("<FocusOut>", lambda e: self._apply(attr, kind))
+        else:
+            v = tk.StringVar()
+            ent = ttk.Entry(self, textvariable=v)
+            ent.grid(row=row, column=1, sticky="ew", columnspan=1 if kind == "folder" else 2)
+            ent.bind("<Return>", lambda e: self._apply(attr, kind))
+            ent.bind("<FocusOut>", lambda e: self._apply(attr, kind))
+            if kind == "folder":
+                ttk.Button(self, text="...", width=3,
+                           command=lambda: self._browse(attr)).grid(row=row, column=2)
+        self.vars[attr] = (v, kind, extra)
+
+    def _target(self):
+        return self.app.project if self.obj is None else self.obj
+
+    def refresh_values(self):
+        t = self._target()
+        for attr, (v, kind, extra) in self.vars.items():
+            val = getattr(t, attr)
+            if kind == "choice":
+                lab = next((l for l, k in extra if k == val), "")
+                v.set(lab)
+            elif kind == "bool":
+                v.set(bool(val))
+            elif kind == "float":
+                v.set(f"{val:g}")
+            else:
+                v.set(str(val))
+        if isinstance(self.obj, Entity) and hasattr(self, "room_info"):
+            p = self.app.project
+            self.room_info.config(text="Ends up in room: "
+                                  + p.room_label(p.entity_room_id(self.obj)))
+
+    def _apply(self, attr, kind, extra=None):
+        t = self._target()
+        v = self.vars[attr][0]
+        try:
+            if kind == "float":
+                new = float(v.get().replace(",", "."))
+            elif kind == "int":
+                new = int(v.get())
+            elif kind == "bool":
+                new = bool(v.get())
+            elif kind == "choice":
+                new = next(k for l, k in extra if l == v.get())
+            else:
+                new = v.get().strip()
+        except (ValueError, StopIteration):
+            self.refresh_values()
+            return
+        if getattr(t, attr) == new:
+            return
+        setattr(t, attr, new)
+        if isinstance(t, Room):
+            t.normalize()
+        if isinstance(t, Entity) and attr == "archetype":
+            self.app.last_archetype = new
+        if isinstance(t, Portal) and attr in ("x1", "y1", "x2", "y2", "z1", "z2"):
+            self.app.project.detect_portal_rooms(t)
+        self.app.changed()
+        self.refresh_values()
+
+    def _browse(self, attr):
+        d = filedialog.askdirectory(title="Folder with your .ydr / .ybn / .ytd files")
+        if d:
+            self.vars[attr][0].set(d)
+            self._apply(attr, "folder")
+
+    def _redetect(self):
+        self.app.project.detect_portal_rooms(self.obj)
+        self.app.changed()
+        self.refresh_values()
+
+    # --- entity sets (project view) ---
+    def _entity_sets_editor(self, row):
+        ttk.Separator(self).grid(row=row, column=0, columnspan=3, sticky="ew", pady=10)
+        ttk.Label(self, text="Entity sets", font=("Segoe UI", 10, "bold")).grid(
+            row=row + 1, column=0, columnspan=3, sticky="w")
+        ttk.Label(self, wraplength=300, foreground="#666", justify="left",
+                  text="Groups of props scripts can switch on/off (e.g. 'upgrade_1'). "
+                       "Ticked sets are on by default.").grid(
+            row=row + 2, column=0, columnspan=3, sticky="w")
+        box = ttk.Frame(self)
+        box.grid(row=row + 3, column=0, columnspan=3, sticky="ew")
+        for s in self.app.project.entity_sets:
+            f = ttk.Frame(box)
+            f.pack(fill="x")
+            var = tk.BooleanVar(value=s.default_on)
+            ttk.Checkbutton(f, text=s.name, variable=var,
+                            command=lambda s=s, var=var: self._toggle_set(s, var)).pack(side="left")
+            ttk.Button(f, text="remove", width=7,
+                       command=lambda s=s: self._remove_set(s)).pack(side="right")
+        add = ttk.Frame(self)
+        add.grid(row=row + 4, column=0, columnspan=3, sticky="ew", pady=4)
+        nv = tk.StringVar()
+        ttk.Entry(add, textvariable=nv).pack(side="left", fill="x", expand=True)
+        ttk.Button(add, text="Add set", command=lambda: self._add_set(nv.get())).pack(side="left")
+
+    def _toggle_set(self, s, var):
+        s.default_on = var.get()
+        self.app.changed()
+
+    def _add_set(self, name):
+        name = name.strip()
+        if name and name not in {s.name for s in self.app.project.entity_sets}:
+            self.app.project.entity_sets.append(EntitySet(name))
+            self.app.changed()
+            self.obj = "unset"
+            self.show(None)
+
+    def _remove_set(self, s):
+        p = self.app.project
+        p.entity_sets.remove(s)
+        for e in p.entities:
+            if e.entity_set == s.name:
+                e.entity_set = ""
+        self.app.changed()
+        self.obj = "unset"
+        self.show(None)
+
+
+class App(tk.Tk):
+    def __init__(self, path: str | None = None):
+        super().__init__()
+        self.title(APP_NAME)
+        self.geometry("1360x820")
+        self.minsize(1000, 600)
+        try:
+            ttk.Style().theme_use("vista")
+        except tk.TclError:
+            pass
+        self.project = Project()
+        self.path = None
+        self.dirty = False
+        self.selection = None
+        self.last_archetype = ""
+        self.scan_issues = []
+        self._issue_objs = {}
+
+        self._build_menu()
+        self._build_layout()
+        self._bind_keys()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        if path:
+            self.open_path(path)
+        else:
+            self.after(50, self._first_run)
+
+    # ------------------------------------------------------------ layout
+    def _build_menu(self):
+        m = tk.Menu(self)
+        fm = tk.Menu(m, tearoff=0)
+        fm.add_command(label="New", accelerator="Ctrl+N", command=self.new_project)
+        fm.add_command(label="Open...", accelerator="Ctrl+O", command=self.open_dialog)
+        fm.add_command(label="Open example project", command=self.open_example)
+        fm.add_separator()
+        fm.add_command(label="Import MLO from CodeWalker (.ytyp.xml)...", command=self.import_cw)
+        fm.add_command(label="Import placement from CodeWalker (.ymap.xml)...",
+                       command=self.import_cw_placement)
+        fm.add_separator()
+        fm.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
+        fm.add_command(label="Save as...", command=self.save_as)
+        fm.add_separator()
+        fm.add_command(label="Exit", command=self.on_close)
+        m.add_cascade(label="File", menu=fm)
+
+        em = tk.Menu(m, tearoff=0)
+        em.add_command(label="Build FiveM resource folder...", accelerator="Ctrl+B",
+                       command=self.export_resource)
+        em.add_separator()
+        em.add_command(label="Export .ytyp.xml only...", command=lambda: self.export_xml("ytyp"))
+        em.add_command(label="Export .ymap.xml only...", command=lambda: self.export_xml("ymap"))
+        m.add_cascade(label="Export", menu=em)
+
+        mm = tk.Menu(m, tearoff=0)
+        mm.add_command(label="Load map image (PNG)...", command=self.load_underlay)
+        mm.add_command(label="Calibrate map (2 reference points)...",
+                       command=self.start_calibration)
+        mm.add_command(label="Map position / scale...", command=self.underlay_settings)
+        self.ul_visible_var = tk.BooleanVar(value=True)
+        mm.add_checkbutton(label="Show map", variable=self.ul_visible_var,
+                           command=self._toggle_underlay)
+        mm.add_command(label="Remove map", command=self.remove_underlay)
+        mm.add_separator()
+        mm.add_command(label="How do I get a map image?", command=self.show_map_help)
+        m.add_cascade(label="Map", menu=mm)
+
+        tm = tk.Menu(m, tearoff=0)
+        tm.add_command(label="Check resource folder...", command=self.scan_folder)
+        tm.add_command(label="Show project problems", command=lambda: self.tabs.select(self.problems_tab))
+        tm.add_command(label="Fit view", accelerator="F", command=lambda: self.canvas.fit_view())
+        m.add_cascade(label="Tools", menu=tm)
+
+        hm = tk.Menu(m, tearoff=0)
+        hm.add_command(label="Beginner guide", accelerator="F1", command=self.show_guide)
+        hm.add_command(label="Controls", command=self.show_controls)
+        m.add_cascade(label="Help", menu=hm)
+        self.config(menu=m)
+
+    def _build_layout(self):
+        bar = ttk.Frame(self, padding=(6, 4))
+        bar.pack(side="top", fill="x")
+        self.tool_var = tk.StringVar(value="select")
+        for key, label in TOOLS:
+            ttk.Radiobutton(bar, text=label, value=key, variable=self.tool_var,
+                            style="Toolbutton", command=self._tool_changed).pack(side="left", padx=2)
+        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
+        ttk.Label(bar, text="Snap").pack(side="left")
+        self.snap_var = tk.StringVar(value="0.25 m")
+        cb = ttk.Combobox(bar, textvariable=self.snap_var, width=7, state="readonly",
+                          values=["off", "0.05 m", "0.1 m", "0.25 m", "0.5 m", "1 m"])
+        cb.pack(side="left", padx=4)
+        cb.bind("<<ComboboxSelected>>", self._snap_changed)
+        ttk.Label(bar, text="Level").pack(side="left", padx=(10, 0))
+        self.level_var = tk.StringVar(value="all")
+        self.level_cb = ttk.Combobox(bar, textvariable=self.level_var, width=6, state="readonly",
+                                     values=["all", "0", "1", "2", "3", "-1"])
+        self.level_cb.pack(side="left", padx=4)
+        self.level_cb.bind("<<ComboboxSelected>>", self._level_changed)
+        ttk.Button(bar, text="Fit view", command=lambda: self.canvas.fit_view()).pack(side="left", padx=8)
+        self.world_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="World view (map)", variable=self.world_var,
+                        command=self._world_changed).pack(side="left", padx=4)
+        ttk.Button(bar, text="Build resource", command=self.export_resource).pack(side="right")
+        self.problem_btn = ttk.Button(bar, text="Problems: 0",
+                                      command=lambda: self.tabs.select(self.problems_tab))
+        self.problem_btn.pack(side="right", padx=6)
+
+        pw = ttk.PanedWindow(self, orient="horizontal")
+        pw.pack(fill="both", expand=True)
+        self.canvas = PlanCanvas(pw, self)
+        pw.add(self.canvas, weight=3)
+
+        self.tabs = ttk.Notebook(pw, width=360)
+        pw.add(self.tabs, weight=1)
+        props_host = ttk.Frame(self.tabs)
+        self.props = PropsPanel(props_host, self)
+        self.props.pack(fill="both", expand=True)
+        self.tabs.add(props_host, text="Properties")
+
+        self.outline = ttk.Treeview(self.tabs, show="tree", selectmode="browse")
+        self.outline.bind("<<TreeviewSelect>>", self._outline_selected)
+        self.tabs.add(self.outline, text="Outline")
+
+        self.problems_tab = ttk.Frame(self.tabs)
+        self.problems = ttk.Treeview(self.problems_tab, columns=("sev",), show="tree headings",
+                                     selectmode="browse")
+        self.problems.heading("#0", text="Problem")
+        self.problems.heading("sev", text="Severity")
+        self.problems.column("#0", width=260)
+        self.problems.column("sev", width=80, stretch=False)
+        self.problems.tag_configure(ERROR, foreground="#c0392b")
+        self.problems.tag_configure(WARN, foreground="#b9770e")
+        self.problems.tag_configure(INFO, foreground="#2471a3")
+        self.problems.pack(fill="both", expand=True)
+        self.problems.bind("<<TreeviewSelect>>", self._problem_selected)
+        self.hint = ttk.Label(self.problems_tab, wraplength=340, justify="left", padding=6)
+        self.hint.pack(fill="x")
+        self.tabs.add(self.problems_tab, text="Problems")
+
+        self.status = ttk.Label(self, anchor="w", padding=(6, 2))
+        self.status.pack(side="bottom", fill="x")
+
+    def _bind_keys(self):
+        self.bind_all("<Control-s>", lambda e: self.save())
+        self.bind_all("<Control-o>", lambda e: self.open_dialog())
+        self.bind_all("<Control-n>", lambda e: self.new_project())
+        self.bind_all("<Control-b>", lambda e: self.export_resource())
+        self.bind_all("<F1>", lambda e: self.show_guide())
+        self.bind_all("<Key>", self._on_key)
+
+    def _typing(self):
+        w = self.focus_get()
+        return isinstance(w, (ttk.Entry, tk.Entry, ttk.Combobox, tk.Text))
+
+    def _on_key(self, ev):
+        if self._typing() or ev.state & 0x4:
+            return
+        k = ev.keysym.lower()
+        if k in TOOL_KEYS:
+            self.tool_var.set(TOOL_KEYS[k])
+            self._tool_changed()
+        elif k == "delete":
+            self.delete_selected()
+        elif k == "escape" and self.canvas.calib_points is not None:
+            self.canvas.calib_points = None
+            self.canvas.redraw()
+            self.set_status("Map calibration cancelled.")
+        elif k == "escape":
+            self.select(None)
+            self.tool_var.set("select")
+            self._tool_changed()
+        elif k == "f":
+            self.canvas.fit_view()
+
+    # ------------------------------------------------------------ state
+    def set_status(self, text):
+        self.status.config(text=text)
+
+    def _tool_changed(self):
+        self.canvas.tool = self.tool_var.get()
+        self.canvas.config(cursor="arrow" if self.canvas.tool == "select" else "crosshair")
+
+    def _snap_changed(self, _=None):
+        v = self.snap_var.get()
+        self.canvas.snap = 0 if v == "off" else float(v.split()[0])
+
+    def _level_changed(self, _=None):
+        v = self.level_var.get()
+        self.canvas.level = None if v == "all" else int(v)
+        self.canvas.redraw()
+
+    def select(self, obj):
+        self.selection = obj
+        self.props.show(obj)
+        self.tabs.select(0)
+        self.canvas.redraw()
+
+    def changed(self):
+        self.dirty = True
+        self._update_title()
+        self.refresh()
+
+    def refresh(self):
+        self.canvas.redraw()
+        self.props.refresh_values()
+        self._refresh_outline()
+        self._refresh_problems()
+
+    def _update_title(self):
+        name = os.path.basename(self.path) if self.path else "untitled"
+        self.title(f"{'*' if self.dirty else ''}{name} - {self.project.name} - {APP_NAME}")
+
+    def delete_selected(self):
+        if self.selection is None:
+            return
+        self.project.remove(self.selection)
+        self.select(None)
+        self.changed()
+
+    # ------------------------------------------------------------ outline / problems
+    def _refresh_outline(self):
+        t = self.outline
+        t.delete(*t.get_children())
+        self._outline_objs = {}
+        p = self.project
+        groups = [("Rooms", p.rooms, lambda r: f"{r.name}   ({r.width:g} x {r.depth:g} m)"),
+                  ("Portals", p.portals, None),
+                  ("Entities", p.entities,
+                   lambda e: e.archetype + (f"   [{e.entity_set}]" if e.entity_set else ""))]
+        for title, items, fmt in groups:
+            g = t.insert("", "end", text=f"{title} ({len(items)})", open=True)
+            for i, obj in enumerate(items, 1):
+                if fmt is None:
+                    text = f"P{i}: {p.room_label(obj.room_from)} ↔ {p.room_label(obj.room_to)}"
+                else:
+                    text = fmt(obj)
+                iid = t.insert(g, "end", text=text)
+                self._outline_objs[iid] = obj
+
+    def _outline_selected(self, _=None):
+        sel = self.outline.selection()
+        if sel and sel[0] in self._outline_objs:
+            obj = self._outline_objs[sel[0]]
+            if obj is not self.selection:
+                self.selection = obj
+                self.props.show(obj)
+                self.canvas.redraw()
+
+    def _refresh_problems(self):
+        issues = validate_project(self.project)
+        t = self.problems
+        t.delete(*t.get_children())
+        self._issue_objs = {}
+        order = {ERROR: 0, WARN: 1, INFO: 2}
+        g = t.insert("", "end", text="Project", open=True)
+        for iss in sorted(issues, key=lambda i: order[i.severity]):
+            iid = t.insert(g, "end", text=iss.message, values=(SEV_ICON[iss.severity],),
+                           tags=(iss.severity,))
+            self._issue_objs[iid] = iss
+        if not issues:
+            t.insert(g, "end", text="No problems found ✔")
+        if self.scan_issues:
+            folder, s_issues = self.scan_issues
+            g2 = t.insert("", "end", text=f"Folder: {folder}", open=True)
+            for iss in sorted(s_issues, key=lambda i: order[i.severity]):
+                iid = t.insert(g2, "end", text=iss.message, values=(SEV_ICON[iss.severity],),
+                               tags=(iss.severity,))
+                self._issue_objs[iid] = iss
+        errors = sum(1 for i in issues if i.severity == ERROR)
+        warns = sum(1 for i in issues if i.severity == WARN)
+        self.problem_btn.config(text=f"Problems: {errors} errors, {warns} warnings")
+
+    def _problem_selected(self, _=None):
+        sel = self.problems.selection()
+        iss = self._issue_objs.get(sel[0]) if sel else None
+        if not iss:
+            self.hint.config(text="")
+            return
+        self.hint.config(text=(iss.hint or iss.message))
+        if iss.obj is not None and iss.obj is not self.selection:
+            self.selection = iss.obj
+            self.props.show(iss.obj)
+            self.canvas.redraw()
+
+    # ------------------------------------------------------------ files
+    def _confirm_discard(self):
+        if not self.dirty:
+            return True
+        r = messagebox.askyesnocancel(APP_NAME, "Save changes to the current project?")
+        if r is None:
+            return False
+        if r:
+            return self.save()
+        return True
+
+    def _set_project(self, project, path=None):
+        self.project = project
+        self.path = path
+        self.dirty = False
+        self.selection = None
+        self.scan_issues = []
+        self.props.obj = "unset"
+        self.canvas.calib_points = None
+        self.ul_visible_var.set(project.underlay_visible)
+        self.world_var.set(bool(project.underlay_path))
+        self.canvas.world_view = self.world_var.get()
+        self.select(None)
+        self.refresh()
+        self._update_title()
+        self.after(30, self.canvas.fit_view)
+
+    def _first_run(self):
+        if messagebox.askyesno(APP_NAME, "Welcome to MLO Studio!\n\nOpen the example "
+                               "project (a small two-room shop) to see how an MLO "
+                               "fits together?\n\nYou can open the beginner guide any "
+                               "time with F1."):
+            self.open_example()
+        else:
+            self._set_project(Project())
+
+    def new_project(self):
+        if self._confirm_discard():
+            self._set_project(Project())
+
+    def open_example(self):
+        if self._confirm_discard():
+            self._set_project(example_project())
+
+    def open_dialog(self):
+        if not self._confirm_discard():
+            return
+        path = filedialog.askopenfilename(title="Open MLO project",
+                                          filetypes=[("MLO Studio project", "*.mlo.json"),
+                                                     ("JSON", "*.json"), ("All files", "*.*")])
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path):
+        try:
+            self._set_project(Project.load(path), path)
+        except Exception as ex:  # noqa: BLE001 - show any load failure to the user
+            messagebox.showerror(APP_NAME, f"Couldn't open {path}:\n{ex}")
+            self._set_project(Project())
+
+    def save(self):
+        if not self.path:
+            return self.save_as()
+        try:
+            self.project.save(self.path)
+        except OSError as ex:
+            messagebox.showerror(APP_NAME, f"Couldn't save:\n{ex}")
+            return False
+        self.dirty = False
+        self._update_title()
+        self.set_status(f"Saved {self.path}")
+        return True
+
+    def save_as(self):
+        path = filedialog.asksaveasfilename(title="Save MLO project",
+                                            defaultextension=".mlo.json",
+                                            initialfile=f"{self.project.name}.mlo.json",
+                                            filetypes=[("MLO Studio project", "*.mlo.json")])
+        if not path:
+            return False
+        self.path = path
+        return self.save()
+
+    def on_close(self):
+        if self._confirm_discard():
+            self.destroy()
+
+    # ------------------------------------------------------------ export
+    def _blocking_errors(self):
+        errs = [i for i in validate_project(self.project) if i.severity == ERROR]
+        if not errs:
+            return False
+        msg = "\n".join(f"• {i.message}" for i in errs[:8])
+        more = f"\n...and {len(errs) - 8} more" if len(errs) > 8 else ""
+        return not messagebox.askyesno(
+            APP_NAME, f"The project has {len(errs)} error(s):\n\n{msg}{more}\n\n"
+                      "The interior probably won't work in game. Export anyway?",
+            icon="warning")
+
+    def export_xml(self, kind):
+        if self._blocking_errors():
+            return
+        p = self.project
+        name = f"{p.name}.ytyp.xml" if kind == "ytyp" else f"{ymap_name(p)}.ymap.xml"
+        path = filedialog.asksaveasfilename(title=f"Export {kind}", initialfile=name,
+                                            defaultextension=".xml",
+                                            filetypes=[("CodeWalker XML", "*.xml")])
+        if not path:
+            return
+        text = build_ytyp(p) if kind == "ytyp" else build_ymap(p)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        self.set_status(f"Exported {path}")
+
+    def export_resource(self):
+        if self._blocking_errors():
+            return
+        out = filedialog.askdirectory(title="Where should the resource folder be created? "
+                                            "(e.g. your server's resources folder)")
+        if not out:
+            return
+        try:
+            root, log = build_resource(self.project, out)
+        except OSError as ex:
+            messagebox.showerror(APP_NAME, f"Build failed:\n{ex}")
+            return
+        self.scan_issues = (root, scan_resource(root))
+        self._refresh_problems()
+        messagebox.showinfo(APP_NAME, f"Created {root}\n\n" + "\n".join(f"• {l}" for l in log)
+                            + "\n\nOne manual step is left: convert the two XML files with "
+                              "CodeWalker. Open NEXT_STEPS.txt in the folder for how.")
+
+    def scan_folder(self):
+        folder = filedialog.askdirectory(title="Pick a FiveM resource folder to check "
+                                               "(the one containing fxmanifest.lua)")
+        if not folder:
+            return
+        self.scan_issues = (folder, scan_resource(folder))
+        self._refresh_problems()
+        self.tabs.select(self.problems_tab)
+
+    # ------------------------------------------------------------ world view / map
+    def _world_changed(self):
+        self.canvas.world_view = self.world_var.get()
+        self.canvas.fit_view()
+
+    def _toggle_underlay(self):
+        self.project.underlay_visible = self.ul_visible_var.get()
+        self.changed()
+
+    def load_underlay(self):
+        path = filedialog.askopenfilename(
+            title="Top-down map screenshot (north up)",
+            filetypes=[("Images", "*.png *.gif"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            img = tk.PhotoImage(file=path)
+        except tk.TclError as ex:
+            messagebox.showerror(APP_NAME, f"Couldn't load that image:\n{ex}\n\n"
+                                 "Use a PNG (Win+Shift+S screenshots save as PNG).")
+            return
+        p = self.project
+        # Rough first placement: centred on the interior, 0.1 m per pixel.
+        p.underlay_path = path
+        p.underlay_mpp = 0.1
+        p.underlay_x = p.pos_x - img.width() * p.underlay_mpp / 2
+        p.underlay_y = p.pos_y + img.height() * p.underlay_mpp / 2
+        p.underlay_visible = True
+        self.ul_visible_var.set(True)
+        self.world_var.set(True)
+        self.canvas.world_view = True
+        self.changed()
+        self.canvas.fit_view()
+        if messagebox.askyesno(APP_NAME, "Map loaded. Calibrate it now?\n\n"
+                               "You'll click two spots on the image and type their real "
+                               "GTA world coordinates (e.g. from objects selected in "
+                               "CodeWalker), so the map lines up exactly."):
+            self.start_calibration()
+
+    def start_calibration(self):
+        if not self.project.underlay_path or self.canvas.underlay_image() is None:
+            messagebox.showinfo(APP_NAME, "Load a map image first (Map > Load map image).")
+            return
+        self.world_var.set(True)
+        self.canvas.world_view = True
+        self.project.underlay_visible = True
+        self.ul_visible_var.set(True)
+        self.canvas.calib_points = []
+        self.canvas.fit_view()
+
+    def calibration_click(self, u, v):
+        n = len(self.canvas.calib_points) + 1
+        xy = CoordDialog.ask(self, f"Reference point {n} of 2",
+                             "Type the real GTA world X and Y of the spot you just clicked.\n"
+                             "Tip: in CodeWalker, select an object at that spot (a lamp "
+                             "post, a building corner) and copy its Position.\n"
+                             "Pick two points far apart for best accuracy.")
+        if xy is None:
+            self.canvas.calib_points = None
+            self.canvas.redraw()
+            return
+        self.canvas.calib_points.append((u, v, xy[0], xy[1]))
+        if len(self.canvas.calib_points) < 2:
+            self.canvas.redraw()
+            return
+        (u1, v1, X1, Y1), (u2, v2, X2, Y2) = self.canvas.calib_points
+        self.canvas.calib_points = None
+        dpx = math.hypot(u2 - u1, v2 - v1)
+        dw = math.hypot(X2 - X1, Y2 - Y1)
+        if dpx < 5 or dw < 0.5:
+            messagebox.showerror(APP_NAME, "The two points are too close together. "
+                                 "Try again with points further apart.")
+            self.canvas.redraw()
+            return
+        mpp = dw / dpx
+        # Image is assumed north-up: image (du, -dv) should point the same way as (dX, dY).
+        ang = math.degrees(math.atan2(Y2 - Y1, X2 - X1) - math.atan2(-(v2 - v1), u2 - u1))
+        ang = (ang + 180) % 360 - 180
+        p = self.project
+        p.underlay_mpp = mpp
+        p.underlay_x = X1 - u1 * mpp
+        p.underlay_y = Y1 + v1 * mpp
+        self.changed()
+        self.canvas.fit_view()
+        msg = f"Map calibrated: {mpp:.4f} m per pixel."
+        if abs(ang) > 3:
+            msg += (f"\n\nWarning: the image looks rotated by about {ang:.0f}°. "
+                    "The map must be a north-up screenshot. Retake it with north at "
+                    "the top, or check the coordinates you typed.")
+        messagebox.showinfo(APP_NAME, msg)
+
+    def underlay_settings(self):
+        p = self.project
+        vals = CoordDialog.ask(self, "Map position / scale",
+                               "World X / Y of the image's top-left pixel, and metres per "
+                               "pixel. (Calibrating sets these for you.)",
+                               fields=[("Top-left X", p.underlay_x), ("Top-left Y", p.underlay_y),
+                                       ("Metres per pixel", p.underlay_mpp)])
+        if vals is None:
+            return
+        if vals[2] <= 0:
+            messagebox.showerror(APP_NAME, "Metres per pixel must be above 0.")
+            return
+        p.underlay_x, p.underlay_y, p.underlay_mpp = vals
+        self.changed()
+        self.canvas.fit_view()
+
+    def remove_underlay(self):
+        self.project.underlay_path = ""
+        self.changed()
+
+    def show_map_help(self):
+        self._text_window("Getting a map image", MAP_HELP)
+
+    # ------------------------------------------------------------ CodeWalker bridge
+    def paste_position(self):
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            text = ""
+        nums = parse_coords(text)
+        if not nums:
+            messagebox.showinfo(APP_NAME, "The clipboard doesn't contain coordinates.\n\n"
+                                "Copy a position like '215.3, -810.2, 30.7' (from CodeWalker "
+                                "or an in-game coords script) and try again. A 4th number "
+                                "is used as the heading.")
+            return
+        p = self.project
+        p.pos_x, p.pos_y, p.pos_z = nums[:3]
+        if len(nums) >= 4:
+            p.heading = nums[3]
+        self.changed()
+        if self.canvas.world_view:
+            self.canvas.fit_view()
+        self.set_status(f"Interior moved to {p.pos_x:.2f}, {p.pos_y:.2f}, {p.pos_z:.2f}"
+                        + (f", heading {p.heading:g}" if len(nums) >= 4 else ""))
+
+    def copy_position(self):
+        p = self.project
+        self.clipboard_clear()
+        self.clipboard_append(f"{p.pos_x:.3f}, {p.pos_y:.3f}, {p.pos_z:.3f}")
+        self.set_status("Copied interior position to the clipboard.")
+
+    def import_cw(self):
+        if not self._confirm_discard():
+            return
+        path = filedialog.askopenfilename(
+            title="CodeWalker .ytyp.xml containing an MLO",
+            filetypes=[("CodeWalker ytyp XML", "*.ytyp.xml"), ("XML", "*.xml"),
+                       ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            names = read_mlo_names(path)
+            if not names:
+                raise ValueError("No MLO archetype (CMloArchetypeDef) in this file.")
+            name = names[0]
+            if len(names) > 1:
+                name = ChoiceDialog.ask(self, "Which interior?", names)
+                if name is None:
+                    return
+            project, warns = import_ytyp(path, name)
+        except Exception as ex:  # noqa: BLE001 - surface any parse problem
+            messagebox.showerror(APP_NAME, f"Couldn't import {os.path.basename(path)}:\n{ex}")
+            return
+        if messagebox.askyesno(APP_NAME, f"Imported '{project.name}'.\n\nAlso import where "
+                               "it's placed in the world from a .ymap.xml?"):
+            ypath = filedialog.askopenfilename(
+                title="CodeWalker .ymap.xml that places this interior",
+                filetypes=[("CodeWalker ymap XML", "*.ymap.xml"), ("XML", "*.xml")])
+            if ypath:
+                try:
+                    warns += apply_ymap_placement(project, ypath)
+                except Exception as ex:  # noqa: BLE001
+                    warns.append(f"Placement not imported: {ex}")
+        self._set_project(project)
+        self.dirty = True
+        self._update_title()
+        if warns:
+            messagebox.showwarning(APP_NAME, "Imported with notes:\n\n"
+                                   + "\n".join(f"• {w}" for w in warns[:12]))
+
+    def import_cw_placement(self):
+        path = filedialog.askopenfilename(
+            title="CodeWalker .ymap.xml that places this interior",
+            filetypes=[("CodeWalker ymap XML", "*.ymap.xml"), ("XML", "*.xml")])
+        if not path:
+            return
+        try:
+            warns = apply_ymap_placement(self.project, path)
+        except Exception as ex:  # noqa: BLE001
+            messagebox.showerror(APP_NAME, f"Couldn't import placement:\n{ex}")
+            return
+        self.props.obj = "unset"
+        self.select(None)
+        self.changed()
+        if self.canvas.world_view:
+            self.canvas.fit_view()
+        if warns:
+            messagebox.showwarning(APP_NAME, "\n".join(f"• {w}" for w in warns[:12]))
+
+    # ------------------------------------------------------------ help
+    def _text_window(self, title, text):
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.geometry("760x640")
+        txt = tk.Text(win, wrap="word", font=("Segoe UI", 10), padx=14, pady=10)
+        sb = ttk.Scrollbar(win, command=txt.yview)
+        txt.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(fill="both", expand=True)
+        txt.tag_configure("h1", font=("Segoe UI", 16, "bold"), spacing3=6)
+        txt.tag_configure("h2", font=("Segoe UI", 12, "bold"), spacing1=10, spacing3=4)
+        txt.tag_configure("code", font=("Consolas", 10), background="#f0f0f0")
+        in_code = False
+        for line in text.splitlines():
+            if line.startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code:
+                txt.insert("end", line + "\n", "code")
+            elif line.startswith("# "):
+                txt.insert("end", line[2:] + "\n", "h1")
+            elif line.startswith("## "):
+                txt.insert("end", line[3:] + "\n", "h2")
+            else:
+                txt.insert("end", line.replace("**", "").replace("`", "") + "\n")
+        txt.config(state="disabled")
+
+    def show_guide(self):
+        path = os.path.join(os.path.dirname(__file__), "GUIDE.md")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            text = "GUIDE.md not found."
+        self._text_window("MLO Studio - Beginner guide", text)
+
+    def show_controls(self):
+        self._text_window("Controls", CONTROLS)
+
+
+class CoordDialog(tk.Toplevel):
+    """Small modal form for numbers, with a 'paste from clipboard' button."""
+
+    def __init__(self, parent, title, text, fields):
+        super().__init__(parent)
+        self.title(title)
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result = None
+        f = ttk.Frame(self, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=text, wraplength=380, justify="left").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.vars = []
+        for i, (label, val) in enumerate(fields, start=1):
+            ttk.Label(f, text=label).grid(row=i, column=0, sticky="w", pady=2)
+            v = tk.StringVar(value="" if val == "" else f"{val:g}")
+            e = ttk.Entry(f, textvariable=v, width=22)
+            e.grid(row=i, column=1, sticky="ew", pady=2)
+            if i == 1:
+                e.focus_set()
+            self.vars.append(v)
+        b = ttk.Frame(f)
+        b.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        ttk.Button(b, text="Paste from clipboard", command=self._paste).pack(side="left")
+        ttk.Button(b, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(b, text="OK", command=self._ok).pack(side="right", padx=4)
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+
+    def _paste(self):
+        try:
+            nums = parse_coords(self.clipboard_get()) or ()
+        except tk.TclError:
+            nums = ()
+        for v, n in zip(self.vars, nums):
+            v.set(f"{n:g}")
+
+    def _ok(self):
+        try:
+            self.result = tuple(float(v.get().replace(",", ".")) for v in self.vars)
+        except ValueError:
+            messagebox.showerror(APP_NAME, "Please enter numbers.", parent=self)
+            return
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent, title, text, fields=None):
+        d = cls(parent, title, text, fields or [("World X", ""), ("World Y", "")])
+        parent.wait_window(d)
+        return d.result
+
+
+class ChoiceDialog(tk.Toplevel):
+    def __init__(self, parent, title, options):
+        super().__init__(parent)
+        self.title(title)
+        self.transient(parent)
+        self.result = None
+        lb = tk.Listbox(self, height=min(12, len(options)), width=40)
+        for o in options:
+            lb.insert("end", o)
+        lb.selection_set(0)
+        lb.pack(fill="both", expand=True, padx=10, pady=10)
+        ttk.Button(self, text="Import", command=lambda: self._ok(lb, options)).pack(pady=(0, 10))
+        lb.bind("<Double-1>", lambda e: self._ok(lb, options))
+        self.grab_set()
+
+    def _ok(self, lb, options):
+        sel = lb.curselection()
+        self.result = options[sel[0]] if sel else None
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent, title, options):
+        d = cls(parent, title, options)
+        parent.wait_window(d)
+        return d.result
+
+
+MAP_HELP = """# Getting a map image
+The map underlay is a top-down picture of the place where your interior goes. You draw your rooms right on top of it, lined up with the real street and buildings.
+
+## 1. Take a top-down screenshot
+In CodeWalker, fly above your build site and look straight down. Keep north at the top of the screen; the image must be north-up. Hide the UI if you can, then press Win+Shift+S and save the screenshot as a PNG.
+
+Higher zoom means more detail. A view covering about 100-300 m is a good size.
+
+## 2. Load it
+Map > Load map image. "World view (map)" switches on: the planner now shows real GTA world coordinates, with your interior placed at its world position and rotated by its heading.
+
+## 3. Calibrate (2 points)
+Map > Calibrate map. Click a spot on the image, then type that spot's real world X and Y. Do the same for a second spot far from the first.
+
+To find a spot's coordinates: in CodeWalker, click an object sitting exactly at that spot (a lamp post, a building corner, a bin) and copy its Position. The "Paste from clipboard" button reads coordinates straight from the clipboard.
+
+If MLO Studio says the image looks rotated, retake the screenshot with north at the top.
+
+## 4. Place the interior
+Copy a position in CodeWalker and click "Paste position from CodeWalker" in the project settings (click empty space to see them). A 4th number, such as vector4(x, y, z, heading), is used as the heading.
+
+## Round trip with CodeWalker
+- Export > Build FiveM resource, then import the XML into a CodeWalker project to check the interior in 3D on the real map.
+- If you change rooms or portals in CodeWalker, export the .ytyp as XML (RPF Explorer > Export XML) and use File > Import MLO from CodeWalker to bring the changes back.
+"""
+
+
+CONTROLS = """# Controls
+## Tools
+S - Select / move. Drag objects; drag the yellow corner handles of a selected room to resize; drag the ends of a selected portal.
+R - Draw room: drag a rectangle.
+P - Draw portal: drag a line across a doorway, on the wall between two rooms (or on an outer wall for an entrance). The rooms on each side are detected automatically.
+E - Place entity: click to place a model. It uses the last model name you typed.
+
+## View
+Mouse wheel - zoom.   Right or middle drag - pan.   F - fit view.
+Level box - show only rooms with that floor level (for multi-storey interiors).
+
+## Editing
+Delete - delete selection.   Esc - deselect, back to Select.
+Click empty space to edit project settings (name, world position, entity sets).
+Type exact numbers in the Properties panel and press Enter.
+
+## Files
+Ctrl+S save   Ctrl+O open   Ctrl+N new   Ctrl+B build FiveM resource   F1 guide
+"""
+
+
+def main(argv=None):
+    import sys
+    argv = sys.argv[1:] if argv is None else argv
+    App(argv[0] if argv else None).mainloop()

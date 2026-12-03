@@ -1,0 +1,272 @@
+"""Project data model for an MLO interior.
+
+Coordinates are MLO-local metres (the same space you model in Blender,
+with the interior's origin at 0,0,0). X = east, Y = north, Z = up.
+Rooms are axis-aligned boxes, which is exactly how GTA stores room
+bounds in a .ytyp, so what you draw here is what the game gets.
+"""
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from dataclasses import dataclass, field, asdict
+
+LIMBO = ""  # room id used for "outside / limbo" (room index 0 in the ytyp)
+
+PROJECT_VERSION = 1
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+@dataclass
+class Room:
+    name: str
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    z1: float = 0.0          # floor
+    z2: float = 3.0          # ceiling
+    timecycle: str = "int_GasStation"
+    flags: int = 0
+    floor_id: int = 0
+    id: str = field(default_factory=new_id)
+
+    def normalize(self) -> None:
+        if self.x1 > self.x2:
+            self.x1, self.x2 = self.x2, self.x1
+        if self.y1 > self.y2:
+            self.y1, self.y2 = self.y2, self.y1
+        if self.z1 > self.z2:
+            self.z1, self.z2 = self.z2, self.z1
+
+    @property
+    def width(self) -> float:
+        return abs(self.x2 - self.x1)
+
+    @property
+    def depth(self) -> float:
+        return abs(self.y2 - self.y1)
+
+    @property
+    def height(self) -> float:
+        return self.z2 - self.z1
+
+    def contains_xy(self, x: float, y: float, eps: float = 1e-6) -> bool:
+        return (min(self.x1, self.x2) - eps <= x <= max(self.x1, self.x2) + eps
+                and min(self.y1, self.y2) - eps <= y <= max(self.y1, self.y2) + eps)
+
+    def contains(self, x: float, y: float, z: float, eps: float = 0.05) -> bool:
+        return self.contains_xy(x, y, eps) and self.z1 - eps <= z <= self.z2 + eps
+
+    def bounds(self):
+        return ((min(self.x1, self.x2), min(self.y1, self.y2), self.z1),
+                (max(self.x1, self.x2), max(self.y1, self.y2), self.z2))
+
+
+@dataclass
+class Portal:
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    z1: float = 0.0          # bottom of the opening
+    z2: float = 2.2          # top of the opening
+    room_from: str = LIMBO   # room id, "" = outside/limbo
+    room_to: str = LIMBO
+    flags: int = 0
+    flip: bool = False       # reverse corner winding
+    id: str = field(default_factory=new_id)
+
+    @property
+    def length(self) -> float:
+        return math.hypot(self.x2 - self.x1, self.y2 - self.y1)
+
+    def corners(self):
+        """Four corners of the portal quad in MLO space."""
+        c = [(self.x1, self.y1, self.z2), (self.x2, self.y2, self.z2),
+             (self.x2, self.y2, self.z1), (self.x1, self.y1, self.z1)]
+        if self.flip:
+            c = [c[1], c[0], c[3], c[2]]
+        return c
+
+    def touches_exterior(self) -> bool:
+        return self.room_from == LIMBO or self.room_to == LIMBO
+
+
+@dataclass
+class Entity:
+    archetype: str
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    heading: float = 0.0       # degrees, rotation around Z
+    lod_dist: float = 100.0
+    flags: int = 1572864
+    entity_set: str = ""       # name of entity set, "" = always present
+    room: str = "auto"         # "auto", LIMBO, or a room id
+    id: str = field(default_factory=new_id)
+
+
+@dataclass
+class EntitySet:
+    name: str
+    default_on: bool = False
+
+
+@dataclass
+class Project:
+    name: str = "my_first_mlo"           # MLO archetype name
+    resource_name: str = "my_first_mlo"  # FiveM resource folder name
+    pos_x: float = 0.0                   # world placement of the interior
+    pos_y: float = 0.0
+    pos_z: float = 0.0
+    heading: float = 0.0
+    lod_dist: float = 200.0
+    assets_folder: str = ""              # folder with your .ydr/.ybn/.ytd
+    # Map underlay: a north-up top-down image placed in WORLD coordinates.
+    underlay_path: str = ""
+    underlay_x: float = 0.0              # world X of the image's top-left pixel
+    underlay_y: float = 0.0              # world Y of the image's top-left pixel
+    underlay_mpp: float = 0.1            # metres per image pixel
+    underlay_visible: bool = True
+    rooms: list = field(default_factory=list)
+    portals: list = field(default_factory=list)
+    entities: list = field(default_factory=list)
+    entity_sets: list = field(default_factory=list)
+
+    # ---- lookups -------------------------------------------------------
+    def room_by_id(self, rid: str):
+        for r in self.rooms:
+            if r.id == rid:
+                return r
+        return None
+
+    def room_index(self, rid: str) -> int:
+        """ytyp room index: 0 = limbo, rooms follow in list order."""
+        if rid == LIMBO:
+            return 0
+        for i, r in enumerate(self.rooms):
+            if r.id == rid:
+                return i + 1
+        return 0
+
+    def room_label(self, rid: str) -> str:
+        if rid == LIMBO:
+            return "(outside / limbo)"
+        r = self.room_by_id(rid)
+        return r.name if r else "(missing room)"
+
+    def room_at(self, x: float, y: float, z: float | None = None):
+        """Smallest room containing the point (z ignored when None)."""
+        hits = [r for r in self.rooms
+                if (r.contains_xy(x, y) if z is None else r.contains(x, y, z))]
+        if not hits:
+            return None
+        return min(hits, key=lambda r: r.width * r.depth)
+
+    def entity_room_id(self, e: Entity) -> str:
+        if e.room != "auto":
+            return e.room if (e.room == LIMBO or self.room_by_id(e.room)) else LIMBO
+        r = self.room_at(e.x, e.y, e.z)
+        return r.id if r else LIMBO
+
+    def detect_portal_rooms(self, p: Portal) -> None:
+        """Set room_from/room_to by probing either side of the portal line."""
+        L = p.length
+        if L < 1e-6:
+            return
+        mx, my = (p.x1 + p.x2) / 2, (p.y1 + p.y2) / 2
+        nx, ny = -(p.y2 - p.y1) / L, (p.x2 - p.x1) / L
+        zc = (p.z1 + p.z2) / 2
+        d = 0.15
+        a = self.room_at(mx + nx * d, my + ny * d, zc) or self.room_at(mx + nx * d, my + ny * d)
+        b = self.room_at(mx - nx * d, my - ny * d, zc) or self.room_at(mx - nx * d, my - ny * d)
+        ida = a.id if a else LIMBO
+        idb = b.id if b else LIMBO
+        # Convention: an exterior portal goes from the interior room to limbo.
+        if ida == LIMBO and idb != LIMBO:
+            ida, idb = idb, ida
+        p.room_from, p.room_to = ida, idb
+
+    def unique_room_name(self, base: str = "room") -> str:
+        names = {r.name for r in self.rooms}
+        i = 1
+        while f"{base}{i}" in names:
+            i += 1
+        return f"{base}{i}"
+
+    def remove(self, obj) -> None:
+        for lst in (self.rooms, self.portals, self.entities):
+            if obj in lst:
+                lst.remove(obj)
+        if isinstance(obj, Room):
+            for p in self.portals:
+                if p.room_from == obj.id:
+                    p.room_from = LIMBO
+                if p.room_to == obj.id:
+                    p.room_to = LIMBO
+            for e in self.entities:
+                if e.room == obj.id:
+                    e.room = "auto"
+
+    def bounds(self):
+        """Union of all room bounds (MLO space)."""
+        if not self.rooms:
+            return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+        mins = [r.bounds()[0] for r in self.rooms]
+        maxs = [r.bounds()[1] for r in self.rooms]
+        return (tuple(min(v[i] for v in mins) for i in range(3)),
+                tuple(max(v[i] for v in maxs) for i in range(3)))
+
+    # ---- persistence ---------------------------------------------------
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["version"] = PROJECT_VERSION
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Project":
+        d = dict(d)
+        d.pop("version", None)
+        p = cls(**{k: v for k, v in d.items()
+                   if k not in ("rooms", "portals", "entities", "entity_sets")})
+        p.rooms = [Room(**r) for r in d.get("rooms", [])]
+        p.portals = [Portal(**x) for x in d.get("portals", [])]
+        p.entities = [Entity(**x) for x in d.get("entities", [])]
+        p.entity_sets = [EntitySet(**x) for x in d.get("entity_sets", [])]
+        return p
+
+    def save(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.to_dict(), f, indent=2)
+
+    @classmethod
+    def load(cls, path: str) -> "Project":
+        with open(path, "r", encoding="utf-8") as f:
+            return cls.from_dict(json.load(f))
+
+
+def heading_quat(deg: float):
+    """Quaternion (x, y, z, w) for a rotation of `deg` around Z."""
+    h = math.radians(deg) / 2
+    return (0.0, 0.0, math.sin(h), math.cos(h))
+
+
+def example_project() -> Project:
+    """A small two-room shop to learn from."""
+    p = Project(name="example_shop", resource_name="example_shop",
+                pos_x=200.0, pos_y=-800.0, pos_z=30.0)
+    shop = Room("shop", -4, -3, 4, 3, 0, 3.5, "int_GasStation")
+    back = Room("backroom", 4, -3, 8, 3, 0, 3.0, "int_GasStation")
+    p.rooms += [shop, back]
+    p.portals.append(Portal(-1, -3, 1, -3, 0, 2.4, shop.id, LIMBO))   # front door
+    p.portals.append(Portal(4, -0.5, 4, 0.5, 0, 2.2, shop.id, back.id))  # inner door
+    p.entities.append(Entity("example_shop_shell", 0, 0, 0))
+    p.entities.append(Entity("prop_till_01", 0, 1.5, 1.0, heading=180))
+    p.entities.append(Entity("prop_boxpile_07d", 6, 2, 0, entity_set="stock_full"))
+    p.entity_sets.append(EntitySet("stock_full", default_on=True))
+    return p

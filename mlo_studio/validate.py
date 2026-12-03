@@ -1,0 +1,210 @@
+"""Checks for common MLO mistakes, in the project and in a resource folder."""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+
+from .model import Project, LIMBO
+
+ERROR, WARN, INFO = "error", "warning", "info"
+NAME_RE = re.compile(r"^[a-z0-9_]+$")
+OVERSIZED_BYTES = 16 * 1024 * 1024  # FiveM warns about assets above ~16 MiB
+
+
+@dataclass
+class Issue:
+    severity: str
+    message: str
+    obj: object = None     # model object to select, if any
+    hint: str = ""
+
+
+def _overlap(a, b) -> float:
+    (ax1, ay1, az1), (ax2, ay2, az2) = a.bounds()
+    (bx1, by1, bz1), (bx2, by2, bz2) = b.bounds()
+    dx = min(ax2, bx2) - max(ax1, bx1)
+    dy = min(ay2, by2) - max(ay1, by1)
+    dz = min(az2, bz2) - max(az1, bz1)
+    return dx * dy * dz if dx > 0 and dy > 0 and dz > 0 else 0.0
+
+
+def validate_project(p: Project) -> list[Issue]:
+    out: list[Issue] = []
+    add = lambda *a, **k: out.append(Issue(*a, **k))
+
+    # --- names ---
+    for label, val in (("MLO name", p.name), ("Resource name", p.resource_name)):
+        if not val:
+            add(ERROR, f"{label} is empty.")
+        elif not NAME_RE.match(val):
+            add(ERROR, f"{label} '{val}' should only use a-z, 0-9 and _.",
+                hint="Upper case, spaces and dashes cause hash/lookup problems.")
+
+    # --- rooms ---
+    if not p.rooms:
+        add(ERROR, "No rooms yet. Draw at least one room with the Room tool.")
+    seen = {}
+    for r in p.rooms:
+        if r.name.lower() == "limbo":
+            add(ERROR, "'limbo' is reserved for room 0 (the outside).", r)
+        if r.name in seen:
+            add(ERROR, f"Two rooms are named '{r.name}'.", r)
+        seen[r.name] = r
+        if not r.name or not NAME_RE.match(r.name):
+            add(WARN, f"Room name '{r.name}' should be lowercase a-z, 0-9, _.", r)
+        if r.width < 0.1 or r.depth < 0.1:
+            add(ERROR, f"Room '{r.name}' is too small (under 10 cm across).", r)
+        if r.height <= 0.1:
+            add(ERROR, f"Room '{r.name}' has no height (ceiling must be above floor).", r)
+        if not r.timecycle:
+            add(WARN, f"Room '{r.name}' has no timecycle.", r,
+                hint="Without one the lighting/fog inside can look wrong.")
+        touching = [pt for pt in p.portals if r.id in (pt.room_from, pt.room_to)]
+        if not touching:
+            add(ERROR, f"Room '{r.name}' has no portals - it will be invisible "
+                       "unless you are standing in it.", r,
+                hint="Connect every room to another room or the outside with a portal.")
+    for i, a in enumerate(p.rooms):
+        for b in p.rooms[i + 1:]:
+            if _overlap(a, b) > 0.01:
+                add(WARN, f"Rooms '{a.name}' and '{b.name}' overlap.", b,
+                    hint="Overlapping rooms make the game unsure which room you are in "
+                         "(flickering props/lighting).")
+
+    # --- portals ---
+    if p.rooms and not any(pt.touches_exterior() for pt in p.portals):
+        add(ERROR, "No portal leads outside. The interior can't be seen or "
+                   "entered properly from the street.",
+            hint="Draw a portal across the entrance door, on the outer wall.")
+    for i, pt in enumerate(p.portals, 1):
+        label = f"Portal {i} ({p.room_label(pt.room_from)} -> {p.room_label(pt.room_to)})"
+        if pt.length < 0.05:
+            add(ERROR, f"{label} has zero width.", pt)
+        if pt.z2 - pt.z1 < 0.05:
+            add(ERROR, f"{label} has zero height.", pt)
+        if pt.room_from == pt.room_to:
+            add(ERROR, f"{label} connects a room to itself.", pt,
+                hint="Portals must sit exactly on the wall between two rooms "
+                     "(or between a room and the outside).")
+        for rid in (pt.room_from, pt.room_to):
+            if rid != LIMBO and p.room_by_id(rid) is None:
+                add(ERROR, f"{label} points to a deleted room.", pt)
+        for rid in (pt.room_from, pt.room_to):
+            r = p.room_by_id(rid)
+            if r and (pt.z1 < r.z1 - 0.05 or pt.z2 > r.z2 + 0.05):
+                add(WARN, f"{label} sticks out above/below room '{r.name}'.", pt)
+
+    # --- entities ---
+    if not p.entities:
+        add(WARN, "No entities. Add your interior shell model (and props) "
+                  "with the Entity tool, or the interior will be empty.")
+    set_names = {s.name for s in p.entity_sets}
+    for e in p.entities:
+        if not e.archetype:
+            add(ERROR, "An entity has no archetype (model) name.", e)
+        elif not NAME_RE.match(e.archetype):
+            add(WARN, f"Entity model '{e.archetype}' should be lowercase a-z, 0-9, _.", e)
+        if e.entity_set and e.entity_set not in set_names:
+            add(ERROR, f"Entity '{e.archetype}' uses missing entity set '{e.entity_set}'.", e)
+        if p.entity_room_id(e) == LIMBO:
+            add(WARN, f"Entity '{e.archetype}' is not inside any room.", e,
+                hint="It goes into limbo and only shows when viewed from outside. "
+                     "Check its Z height too.")
+    for s in p.entity_sets:
+        if not any(e.entity_set == s.name for e in p.entities):
+            add(INFO, f"Entity set '{s.name}' has no entities.")
+    return out
+
+
+# ---------------------------------------------------------------- folder scan
+def scan_resource(folder: str) -> list[Issue]:
+    out: list[Issue] = []
+    add = lambda *a, **k: out.append(Issue(*a, **k))
+    if not os.path.isdir(folder):
+        return [Issue(ERROR, f"Folder not found: {folder}")]
+
+    manifest = os.path.join(folder, "fxmanifest.lua")
+    legacy = os.path.join(folder, "__resource.lua")
+    mtext = ""
+    if os.path.isfile(manifest):
+        with open(manifest, encoding="utf-8", errors="replace") as fh:
+            mtext = fh.read()
+    elif os.path.isfile(legacy):
+        add(WARN, "Uses the old __resource.lua. Switch to fxmanifest.lua.")
+        with open(legacy, encoding="utf-8", errors="replace") as fh:
+            mtext = fh.read()
+    else:
+        add(ERROR, "No fxmanifest.lua in this folder - FiveM won't load it.")
+
+    if mtext:
+        if "fx_version" not in mtext and os.path.isfile(manifest):
+            add(ERROR, "fxmanifest.lua is missing fx_version (use 'cerulean').")
+        if not re.search(r"game[s]?\s*[\{'\"]", mtext):
+            add(ERROR, "fxmanifest.lua is missing game 'gta5'.")
+
+    stream = os.path.join(folder, "stream")
+    if not os.path.isdir(stream):
+        add(ERROR, "No stream/ folder. Models, collisions, textures, .ytyp and .ymap go there.")
+        return out
+
+    files = []
+    for dp, _, fns in os.walk(stream):
+        for fn in fns:
+            files.append(os.path.join(dp, fn))
+
+    by_name = {}
+    exts = {}
+    for path in files:
+        fn = os.path.basename(path)
+        base, ext = os.path.splitext(fn)
+        ext = ext.lower()
+        exts.setdefault(ext, []).append(base.lower())
+        key = fn.lower()
+        if key in by_name:
+            add(ERROR, f"Duplicate file name '{fn}' in stream/ (only one will load).",
+                hint=os.path.relpath(path, folder))
+        by_name[key] = path
+        if fn.lower().endswith(".xml"):
+            add(ERROR, f"'{fn}' is an XML file in stream/. Convert it to binary "
+                       "with CodeWalker (Import XML) first.")
+        if " " in fn or fn != fn.lower():
+            add(WARN, f"'{fn}': use lowercase names without spaces.")
+        size = os.path.getsize(path)
+        if size > OVERSIZED_BYTES:
+            mb = size / 1024 / 1024
+            add(WARN, f"'{fn}' is {mb:.1f} MiB - oversized assets cause texture "
+                      "loss and long load times.",
+                hint="Shrink textures (2048px is usually plenty, use DXT compression) "
+                     "or split the .ytd.")
+        elif size == 0:
+            add(ERROR, f"'{fn}' is empty (0 bytes).")
+
+    ydr = set(exts.get(".ydr", []))
+    ybn = set(exts.get(".ybn", []))
+    ytyp = exts.get(".ytyp", [])
+    ymap = exts.get(".ymap", [])
+
+    if ydr and not ybn:
+        add(WARN, "There are models (.ydr) but no collision (.ybn) - "
+                  "players will fall through the floor.")
+    if ytyp and mtext:
+        for t in ytyp:
+            if not re.search(rf"DLC_ITYP_REQUEST['\"]?\s*['\"][^'\"]*{re.escape(t)}\.ytyp",
+                             mtext, re.I):
+                add(WARN, f"'{t}.ytyp' is not listed in fxmanifest.lua.",
+                    hint=f"Add: data_file 'DLC_ITYP_REQUEST' 'stream/{t}.ytyp'")
+    if mtext:
+        for ref in re.findall(r"DLC_ITYP_REQUEST['\"]?\s*['\"]([^'\"]+)['\"]", mtext):
+            if not os.path.isfile(os.path.join(folder, ref)):
+                add(ERROR, f"fxmanifest.lua requests '{ref}' but that file doesn't exist.",
+                    hint="Did you convert the XML in xml_source/ with CodeWalker yet?")
+    if ymap and mtext and "this_is_a_map" not in mtext:
+        add(WARN, "Has .ymap files but fxmanifest.lua lacks this_is_a_map 'yes'.")
+    if ytyp and not ymap:
+        add(WARN, "There is a .ytyp but no .ymap - nothing places the interior in the world.")
+    if not files:
+        add(ERROR, "stream/ is empty.")
+    if not out:
+        add(INFO, f"No problems found ({len(files)} streamed file(s)).")
+    return out

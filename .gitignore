@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# Build output from "Build FiveM resource" if created inside the repo
+build/
+*.zip
+.vscode/
+.idea/

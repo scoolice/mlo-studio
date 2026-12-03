@@ -1,0 +1,245 @@
+# Beginner guide to making an MLO
+
+Welcome! This guide takes you from nothing to a working interior on your
+FiveM server. You don't need any experience. Take it one step at a time, and
+expect your first interior to take a few evenings.
+
+## What is an MLO?
+
+MLO stands for "Map Loader Object". It's how GTA V makes interiors: shops,
+apartments, police stations. An interior isn't just a 3D model. The game also
+needs to know how the space is split up, so it only draws what you can see.
+Being inside a building should never cost the performance of drawing the
+whole city.
+
+An MLO is made of these parts:
+
+Rooms - invisible boxes that cover each real room of your building. The game
+checks which room you're standing in to decide what to draw, which lighting
+to use and what sounds to play. Rooms must not overlap.
+
+Portals - the openings between rooms: doors, archways, windows. The game
+only draws a neighbouring room when you can see it through a portal. A portal
+can also lead to the outside, for example the front door. Without portals a
+room is invisible from anywhere except inside itself.
+
+Limbo - the special room number 0. It means "outside". A portal from a room
+to limbo is an exit to the street. MLO Studio shows it as "(outside / limbo)".
+
+Entities - the models placed in the interior. Usually there's one big "shell"
+model (walls, floor, ceiling) plus props like counters, chairs and lights.
+Each entity is attached to the room it sits in.
+
+Entity sets - named groups of entities that scripts can switch on and off.
+They're how GTA does "upgrade" packages and "messy/clean" versions of a room.
+You choose which sets are on by default.
+
+Timecycles - a lighting and fog preset for each room. Interiors use special
+interior timecycles so they aren't lit like the outdoors. If a room looks
+dark, washed-out or foggy, the timecycle is the first thing to check.
+
+Two files describe the MLO:
+
+```
+my_mlo.ytyp        the definition: rooms, portals, entities, entity sets
+my_mlo_milo_.ymap  the placement: where in the world the interior sits
+```
+
+MLO Studio creates both of these for you.
+
+## The free tools you need
+
+Blender (blender.org) - free 3D modelling software. You build your shell here.
+
+Sollumz (a free Blender add-on, from its GitHub page) - lets Blender export
+GTA formats: .ydr (models), .ybn (collision) and .ytd (textures).
+
+CodeWalker - a free GTA V map viewer and editor. You use it to pick the world
+position, to convert XML into game files and to look at your finished
+interior.
+
+OpenIV (optional) - browses the game's files. It's handy for finding existing
+prop names to use as entities.
+
+MLO Studio (this tool) - plans rooms, portals and entities, writes the
+.ytyp/.ymap XML and the FiveM resource, and checks for mistakes.
+
+You'll also need a FiveM server to test on. A local test server on your own PC
+is perfect.
+
+## Step 1 - Plan on paper
+
+Sketch your building from above. Mark every room and every doorway. Keep the
+first one small, two or three rooms. Pick a short lowercase name with no
+spaces, like "my_shop". You'll use it everywhere.
+
+## Step 2 - Model the shell in Blender
+
+1. Install Sollumz and enable it in Blender's preferences.
+2. Build walls, floor and ceiling around the world origin (0,0,0). Keep the
+   building square to the X and Y axes. MLO rooms are boxes aligned to those
+   axes, and you can turn the whole interior later with the project heading.
+3. Use real sizes. 1 Blender unit = 1 metre. Doors are about 1 m wide and
+   2.1-2.4 m tall, and ceilings are about 3 m.
+4. Make a simple collision mesh (floor, walls) as a Sollumz bound
+   composite. Without collision, players fall through the floor.
+5. Texture it. Keep textures at 2048px or smaller.
+
+Write down the X/Y corners and floor/ceiling heights of each room. You'll
+type these into MLO Studio.
+
+## Step 3 - Export from Blender
+
+Use Sollumz to export:
+
+```
+my_shop_shell.ydr   the visual model
+my_shop_shell.ybn   the collision
+my_shop_shell.ytd   the textures (if not embedded)
+```
+
+Your shell also needs its own small archetype definition: a .ytyp with a
+normal CBaseArchetypeDef entry, so the game knows "my_shop_shell" exists.
+Sollumz can create one when you export, or you can make it in CodeWalker.
+This is a different file from the MLO .ytyp that MLO Studio makes. Keep both.
+
+Put all of these in one folder, your "assets folder".
+
+## Step 4 - Find a world position
+
+1. Open CodeWalker and fly to where the building should go.
+2. Find an empty spot (or an existing building with a hollow inside).
+3. Note the X, Y, Z coordinates shown in CodeWalker. Z is the height of the
+   floor.
+
+Away from busy areas is easiest for a first try, so the interior doesn't
+clash with existing map objects.
+
+## Step 5 - Lay out the MLO in MLO Studio
+
+1. File > New. Click empty space on the plan to open Project settings.
+2. Set MLO name (for example "my_shop"), resource name and the World X/Y/Z
+   from step 4. Point "Assets folder" at your export folder.
+3. Draw rooms with the Room tool (R). Then type the exact corners and
+   floor/ceiling heights from your Blender notes into Properties and press
+   Enter. Rooms snap to each other's walls so they share edges exactly.
+4. Give each room a timecycle. "int_GasStation" is a safe neutral start.
+5. Draw portals with the Portal tool (P). Drag a line across each doorway,
+   right on the shared wall. Draw one across the front door on the outside
+   wall too. Orange lines lead outside and blue lines connect rooms. Check
+   that "From room" and "To room" are what you expect.
+6. Place entities with the Entity tool (E). Put your shell at 0,0,0 with model
+   name "my_shop_shell", then add any props. Set each entity's Z to the height
+   it sits at.
+7. Watch the Problems tab. Fix every red error. Read the warnings.
+8. Save (Ctrl+S).
+
+Stuck? File > Open example project shows a finished two-room shop.
+
+## Step 6 - Build the resource
+
+Click Build resource (Ctrl+B) and pick a folder. You get:
+
+```
+my_shop/
+  fxmanifest.lua
+  stream/            your models, collisions, textures
+  xml_source/        my_shop.ytyp.xml and my_shop_milo_.ymap.xml
+  NEXT_STEPS.txt
+```
+
+## Step 7 - Convert the XML with CodeWalker
+
+FiveM can only load the binary versions of .ytyp and .ymap.
+
+1. Open CodeWalker > Tools > RPF Explorer.
+2. Use Import XML and choose xml_source/my_shop.ytyp.xml. Save the result
+   as stream/my_shop.ytyp.
+3. Do the same for my_shop_milo_.ymap.xml, saving it as
+   stream/my_shop_milo_.ymap.
+4. Copy your shell's own archetype .ytyp into stream/ too. Add a line for it
+   in fxmanifest.lua:
+
+```
+data_file 'DLC_ITYP_REQUEST' 'stream/my_shop_shell.ytyp'
+```
+
+5. Open the converted files in CodeWalker and look at them. Fly inside and
+   check that the rooms and portals line up with your model.
+
+Then run Tools > Check resource folder in MLO Studio on the resource.
+
+## Step 8 - Test on your server
+
+1. Copy the my_shop folder into your server's resources folder.
+2. Add this line to server.cfg:
+
+```
+ensure my_shop
+```
+
+3. Start (or restart) the server, join, and teleport to your coordinates.
+4. Walk in and out. Look through every doorway from both sides.
+
+Change something? Edit in Blender or MLO Studio, rebuild, convert again, and
+restart the resource (type "restart my_shop" in the server console). A full
+client restart is sometimes needed for interior changes to show.
+
+## Troubleshooting
+
+The interior is invisible, or rooms vanish when I look away
+- A room has no portal, or a portal is missing on a doorway. Every room
+  needs a path of portals that leads outside.
+- A portal isn't exactly on the wall, so it detected the wrong rooms. Select
+  it and check From/To room, or press "Auto-detect rooms from position".
+
+Things flicker, or the lighting jumps as I walk around
+- Two rooms overlap. Look for the overlap warning in Problems.
+- A portal is facing the wrong way. Select it and tick "Flip facing", then
+  rebuild and test again.
+
+I fall through the floor
+- There's no collision. Make sure the .ybn is in stream/ and has the same
+  name as the model. Check that the collision covers the floor.
+
+It's too dark, too bright or foggy inside
+- Change the room's timecycle and try a few. Check that every room has
+  one.
+
+An entity (prop) doesn't show up
+- It's outside every room (Problems warns about this). Check its X/Y
+  and especially its Z: it must be between the room's floor and ceiling.
+- The model name is wrong, or the model's .ydr and archetype .ytyp aren't
+  streamed.
+- It's in an entity set that's switched off.
+
+The resource won't start, or FiveM says it couldn't find files
+- The XML wasn't converted yet. Tools > Check resource folder will
+  say so.
+- File names have capitals or spaces. Use lowercase_with_underscores.
+
+Textures are missing or blurry, or there are "oversized asset" warnings
+- Textures are too big. Shrink them to 2048px or smaller and use DXT
+  compression.
+
+## A note on accuracy
+
+MLO Studio writes the standard CodeWalker XML layout, but some details are
+tricky even for experienced creators. Rotation conventions (heading,
+quaternion direction), portal facing and the meaning of portal and room flag
+bits are among them. Leave flags at 0 unless you know what you need. Always
+open the result in CodeWalker and check it there before you rely on it. If
+something looks rotated or mirrored, fix it in CodeWalker or adjust the
+heading here.
+
+## Words you'll see
+
+archetype - a model definition (name, size, textures). Placed copies are
+entities.
+ydr / ybn / ytd - model / collision / texture dictionary files.
+ytyp - archetype definitions, including the MLO itself.
+ymap - placements of things in the world.
+LOD distance - how far away something is still drawn.
+stream folder - files FiveM sends to players' games.
+
+Good luck, and have fun building!

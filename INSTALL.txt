@@ -1,0 +1,24 @@
+MLO Studio - setting it up on another PC
+========================================
+
+1. Install Python (one time)
+   - Download Python 3.10 or newer from https://www.python.org/downloads/
+   - In the installer, TICK "Add python.exe to PATH" before clicking Install.
+   - Leave the default options on (they include "tcl/tk", which the app needs).
+
+2. Unzip this folder anywhere you like, e.g. Documents\mlo-studio
+
+3. Double-click "MLO Studio.bat"
+   - Nothing else to install.
+   - If nothing happens, open the folder, click the address bar, type cmd,
+     press Enter, then run:   python run.py
+     Any error shows in that window.
+
+Working next to CodeWalker
+--------------------------
+- Map > "How do I get a map image?" explains the screenshot + calibration steps.
+- Click empty space in the planner to see project settings, where
+  "Paste position from CodeWalker" moves the interior to the coordinates you copied.
+- F1 opens the beginner guide.
+
+Your projects are saved as .mlo.json files. Copy them between PCs freely.
