@@ -132,6 +132,54 @@ class Pick(unittest.TestCase):
             self.assertFalse(cwview.start_pick(self.path))
 
 
+class SelectionBothWays(unittest.TestCase):
+    """The 3D view numbers entities as the .ytyp does: placed walls and
+    entity-set props aren't there, room shells come after the props."""
+
+    def project(self):
+        from mlo_studio.model import Entity
+        p = Project(name="t")
+        r = Room("shop", 0, 0, 6, 5, 0, 3, make_walls=True)
+        p.rooms.append(r)
+        p.walls["w"] = {"width": 2.0, "height": 3.0, "thickness": 0.2, "door_x": None,
+                        "door_width": 1.0, "door_height": 2.1}
+        self.wall = Entity("w", 1, 1, 0)
+        self.prop_a, self.prop_b = Entity("prop_a", 2, 2, 0), Entity("prop_b", 3, 3, 0)
+        self.in_set = Entity("prop_set", 4, 4, 0, entity_set="extras")
+        p.entities += [self.wall, self.prop_a, self.in_set, self.prop_b]
+        return p, r
+
+    def test_entities_both_ways(self):
+        p, r = self.project()
+        self.assertEqual(cwview.selection_fields(p, self.prop_b), ["select", "entity", "1"])
+        self.assertIs(cwview.selected_object(p, "entity", 1), self.prop_b)
+        self.assertIs(cwview.selected_object(p, "entity", 0), self.prop_a)
+        self.assertEqual(cwview.selection_fields(p, self.wall), ["select", "none"])  # built into a shell
+
+    def test_shells_and_rooms(self):
+        p, r = self.project()
+        self.assertIs(cwview.selected_object(p, "entity", 2), r)   # the shop's shell: the shop
+        self.assertIsNone(cwview.selected_object(p, "entity", 3))  # the exterior
+        self.assertIs(cwview.selected_object(p, "room", 1), r)
+        self.assertIsNone(cwview.selected_object(p, "room", 0))    # limbo
+        self.assertIsNone(cwview.selected_object(p, "entity", 99))
+
+    def test_reports_are_read_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "view", "selected.txt")
+            with mock.patch.object(cwview, "send", return_value=True) as send:
+                self.assertTrue(cwview.start_watch(path))
+            send.assert_called_once_with(["watch", path])
+            self.assertIsNone(cwview.read_selected(path))
+            with open(path, "w") as fh:
+                fh.write("entity\t4")
+            self.assertEqual(cwview.read_selected(path), ("entity", 4))
+            self.assertIsNone(cwview.read_selected(path))
+            with open(path, "w") as fh:
+                fh.write("none")
+            self.assertEqual(cwview.read_selected(path), ("none", None))
+
+
 class Show(unittest.TestCase):
     def test_sends_when_running_and_starts_when_not(self):
         with mock.patch.object(cwview, "convert", return_value=["x.ytyp", "x.ymap"]), \
@@ -153,8 +201,9 @@ class ThreeDView(unittest.TestCase):
         p = example_project()
         self.assertEqual(cwview.selection_fields(p, p.rooms[1]), ["select", "room", "2"])  # 0 is limbo
         self.assertEqual(cwview.selection_fields(p, p.portals[0]), ["select", "portal", "0"])
-        self.assertEqual(cwview.selection_fields(p, p.entities[-1]),
-                         ["select", "entity", str(len(p.entities) - 1)])
+        self.assertEqual(cwview.selection_fields(p, p.entities[1]), ["select", "entity", "1"])
+        # In an entity set: not in the MLO's own entity list, so nothing to point at.
+        self.assertEqual(cwview.selection_fields(p, p.entities[2]), ["select", "none"])
         self.assertEqual(cwview.selection_fields(p, None), ["select", "none"])
 
     def test_start_passes_the_pane(self):

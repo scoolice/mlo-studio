@@ -398,12 +398,29 @@ Built and working:
 2. ~~Automatic live updates~~ and ~~selection MLO Studio -> CodeWalker~~:
    done (see "Live 3D updates and selection" above). Patching the loaded
    `MloInstanceData` in place would only be needed for instant drags.
-3. **Selection the other way**: click in CodeWalker and the item is selected
-   in MLO Studio.
+3. ~~**Selection the other way**~~: built Dec 3. The add-on's `watch <file>`
+   command has `ReportSelection` (each tick) write what the user selected in
+   CodeWalker (right-click, CodeWalker's mouse select): `entity n` (the place
+   in `xmlgen.mlo_entities`), `room n`, or `none`. `selectKnown` stops
+   echoes: selections MLO Studio makes (`SelectInWorld`), reloads and the
+   lock aren't reported. `App._poll_3d_selection` reads the file every
+   250 ms, maps it with `cwview.selected_object` (a room shell gives its
+   room), and selects without sending it back (`select(..., to_3d=False)`).
+   Fixed along the way: `selection_fields` counted entities in
+   `p.entities`, but the `.ytyp` leaves out placed walls and entity-set
+   props, so both directions now use `xmlgen.mlo_entities`. Entity-set props
+   can't be selected across (CodeWalker keeps them apart).
+   Also built Dec 3, **not yet checked in the app**: selecting the MLO
+   instance in CodeWalker keeps it selected while you edit in MLO Studio
+   (`userInterior`), and `ApplyRoomBoxes` (the `roomboxes` command) outlines
+   every room, including empty ones, from the room's own box. First thing on
+   the desktop: select the DinerBase instance and check both rooms are
+   outlined and stay selected.
 3b. **The one-stop-shop plan** under "Direction" above: walls, doors and
    windows are done (see "Walls MLO Studio makes"). Next, in the owner's
-   order (Dec 3): a **prop browser** (search the game's props, click to drop,
-   snap to floor/wall), then **textures per surface**.
+   order (Dec 3): **textures per surface**. The **prop browser** (search the
+   game's props, click to drop, snap to floor/wall) is a good idea the owner
+   wants **later**.
    - ~~Locking and undo~~: done Dec 3. **Undo** (`history.History`):
      snapshots of `Project.to_dict()` as JSON after every `App.changed()`,
      100 steps, the selection kept by id, the "unsaved" star from

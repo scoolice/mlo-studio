@@ -116,7 +116,7 @@ class ImportedInUi(unittest.TestCase):
              mock.patch.object(A.cwconvert, "supported", return_value=True), \
              mock.patch.object(cwview, "write_xml", return_value=(["a.ytyp.xml"], [0] * 6)), \
              mock.patch.object(cwview, "show",
-                               side_effect=lambda *a: time.sleep(0.3) or "Sent to CodeWalker."):
+                               side_effect=lambda *a, **k: time.sleep(0.3) or "Sent to CodeWalker."):
             self.app.view_in_codewalker()
             self.assertIn("disabled", self.app.view_btn.state())
             end = time.time() + 5
@@ -384,6 +384,19 @@ class ImportedInUi(unittest.TestCase):
         self.assertEqual(xml_canon(ET.fromstring(build_ytyp(self.app.project))), self.source)
         self.app.redo()
         self.assertNotEqual(next(x for x in self.app.project.entities if x.id == e.id).x, x0)
+
+    def test_selection_made_in_the_3d_view(self):
+        from mlo_studio import cwview
+        e = next(x for x in self.p.entities if not x.entity_set)
+        n = cwview.mlo_entities(self.p).index(e)
+        self.app._cw_state = "on"  # pretend CodeWalker is in the pane
+        with mock.patch.object(cwview, "read_selected", side_effect=[("entity", n), None]), \
+             mock.patch.object(cwview, "send", return_value=True) as send:
+            self.app._poll_3d_selection()
+            self.assertIs(self.app.selection, e)
+            send.assert_not_called()  # it came from the 3D view: nothing sent back
+            self.app._poll_3d_selection()  # nothing new: stays selected
+            self.assertIs(self.app.selection, e)
 
     def test_wall_types(self):
         from mlo_studio import app as A

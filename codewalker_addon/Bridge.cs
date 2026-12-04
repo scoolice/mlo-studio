@@ -23,6 +23,17 @@
 //       Show CodeWalker inside that window (MLO Studio's 3D pane).
 //   tools <tab> hwnd
 //       Show CodeWalker's tools panel inside that window (MLO Studio's sidebar).
+//   watch <tab> file
+//       From now on, when the user selects something in the 3D view, write
+//       what it is to `file`: "entity <tab> n" (its place in the .ytyp's
+//       entities), "room <tab> n" (room 0 is limbo) or "none". Selecting the
+//       whole interior isn't reported: it keeps it selected (select commands
+//       are ignored) until the user selects something else.
+//   roomboxes <tab> 1|0
+//       Outline rooms with their own boxes (1: MLO Studio's own interiors,
+//       whose boxes are what the user drew) or with CodeWalker's boxes worked
+//       out from their props (0: imported ones, whose stored boxes are often
+//       wrong). Either way an empty room gets its own box, not none.
 //   lock <tab> 1|0
 //       Keep the whole interior selected (all rooms and portals outlined),
 //       ignoring select commands and right-clicks, or stop.
@@ -87,6 +98,10 @@ namespace MloStudio.CodeWalker
         SharpDX.Vector3? framePos, frameSize;
         string lastViewed;  // file names of the last view, to tell updates from a new interior
         int frameChecks;
+        string selectReply;  // where to report the user's selections (watch command)
+        string selectKnown;  // the selection MLO Studio already knows about
+        bool userInterior;   // the user selected the whole interior in CodeWalker: keep it
+        bool ownRoomBoxes;   // roomboxes command
         string pickReply;   // where to write the next clicked point (pick command)
         System.Drawing.Point pickDown;
         SharpDX.Ray? pickRay;  // the clicked ray, while its collision is still loading
@@ -141,6 +156,8 @@ namespace MloStudio.CodeWalker
             toolsEmbed?.Fit();
             FitToolsPanel();
             PickTick();
+            ReportSelection();
+            ApplyRoomBoxes();  // CodeWalker may work its boxes out again later
             while (queue.TryDequeue(out var c)) waiting.Add(c);
             var cache = wf.GameFileCache;
             bool loaded = cache != null && cache.IsInited;  // false while the world loads
@@ -201,12 +218,16 @@ namespace MloStudio.CodeWalker
                     var files = f.Skip(7).Where(x => x.Length > 0).ToArray();
                     Program.Log($"view {center} files: {string.Join(", ", files)}");
                     LoadFiles(files);
+                    ApplyRoomBoxes();
                     // Frame only a new interior: on an update, leave the
                     // camera where the user flew it.
                     var key = string.Join("|", files.Select(x => Path.GetFileName(x).ToLowerInvariant()));
                     if (key != lastViewed) Frame(center, size);
                     lastViewed = key;
                     if (locked) ApplyLock();  // the reloaded interior is a new object
+                    else if (userInterior && OurInterior() is CW.GameFiles.YmapEntityDef again)
+                        wf.SelectObject(again, null, false);  // still the one the user chose
+                    selectKnown = SelectionKey();  // reloading isn't the user selecting
                     wf.ShowSubtitle("Showing " + string.Join(", ", files.Select(Path.GetFileName)), 4f);
                     break;
                 case "probe":  // diagnostics: log where CodeWalker put props named like f[1]
@@ -231,6 +252,15 @@ namespace MloStudio.CodeWalker
                 case "lock":
                     locked = f.Length > 1 && f[1] == "1";
                     ApplyLock();
+                    selectKnown = SelectionKey();
+                    break;
+                case "roomboxes":
+                    ownRoomBoxes = f.Length > 1 && f[1] == "1";
+                    ApplyRoomBoxes();
+                    break;
+                case "watch":
+                    selectReply = f.Length > 1 && f[1].Length > 0 ? f[1] : null;
+                    selectKnown = SelectionKey();
                     break;
                 case "pick":
                     pickReply = f.Length > 1 && f[1].Length > 0 ? f[1] : null;
@@ -326,7 +356,61 @@ namespace MloStudio.CodeWalker
         // Numbers are positions in the .ytyp (room 0 is limbo).
         void SelectInWorld(string kind, int i)
         {
-            if (locked) return;  // the interior stays selected (lock)
+            // The interior stays selected: by the lock, or because the user
+            // selected it here, to see its rooms and portals while editing.
+            if (locked || userInterior) return;
+            try { SelectFromStudio(kind, i); }
+            finally { selectKnown = SelectionKey(); }  // MLO Studio chose it: don't report it back
+        }
+
+        // What is selected in CodeWalker, in MLO Studio's terms: an entity or
+        // room of the interior it sent (its place in the .ytyp), or "none".
+        string SelectionKey()
+        {
+            var ms = wf.CurrentMapSelection;
+            var interior = OurInterior();
+            if (interior == null) return "none";
+            var e = ms.EntityDef;
+            if (e == interior) return "interior";
+            if (e != null && e.MloParent == interior && interior.MloInstance?.Entities != null)
+            {
+                int i = Array.IndexOf(interior.MloInstance.Entities, e);
+                if (i >= 0) return "entity\t" + i;
+            }
+            if (ms.MloRoomDef != null && ms.MloEntityDef == interior && interior.MloInstance?.MloArch?.rooms != null)
+            {
+                int i = Array.IndexOf(interior.MloInstance.MloArch.rooms, ms.MloRoomDef);
+                if (i >= 0) return "room\t" + i;
+            }
+            return "none";
+        }
+
+        // When the user selects something in the 3D view, tells MLO Studio
+        // (watch command): written whole, then renamed, like pick.
+        void ReportSelection()
+        {
+            var key = SelectionKey();
+            if (key == selectKnown) return;
+            selectKnown = key;
+            // Choosing the whole interior keeps it selected while MLO Studio is
+            // used (SelectInWorld); choosing anything else ends that.
+            userInterior = key == "interior";
+            if (userInterior || selectReply == null) return;  // nothing for MLO Studio to select
+            try
+            {
+                var tmp = selectReply + ".tmp";
+                File.WriteAllText(tmp, key);
+                if (File.Exists(selectReply)) File.Delete(selectReply);
+                File.Move(tmp, selectReply);
+            }
+            catch (Exception ex)
+            {
+                Program.Log("watch: " + ex.Message);
+            }
+        }
+
+        void SelectFromStudio(string kind, int i)
+        {
             var inst = OurInterior()?.MloInstance;
             var arch = inst?.MloArch;
             object obj = null, parent = null;
@@ -353,6 +437,28 @@ namespace MloStudio.CodeWalker
             }
             else
                 wf.SelectObject(obj, parent, false);
+        }
+
+        // CodeWalker outlines a selected interior's rooms with boxes it works
+        // out from the props in each (BBMin_CW): a room without props gets no
+        // box, so it isn't drawn at all. Give those, or with roomboxes 1 every
+        // room, the room's own box from the .ytyp.
+        void ApplyRoomBoxes()
+        {
+            var rooms = OurInterior()?.MloInstance?.MloArch?.rooms;
+            if (rooms == null) return;
+            for (int j = 1; j < rooms.Length; j++)  // 0 is limbo
+            {
+                var r = rooms[j];
+                if (r == null) continue;
+                var a = r.BBMin_CW; var b = r.BBMax_CW;
+                bool none = a.X >= b.X || a.Y >= b.Y || a.Z >= b.Z;
+                if (ownRoomBoxes || none)
+                {
+                    r.BBMin_CW = r._Data.bbMin;
+                    r.BBMax_CW = r._Data.bbMax;
+                }
+            }
         }
 
         // The interior MLO Studio sent: the placement's entity with an MLO instance.

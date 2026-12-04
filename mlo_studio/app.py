@@ -431,6 +431,7 @@ class App(tk.Tk):
                 pass
             self.after(400, self.fit_views)  # again, now the views have their full size
         self._watch_id = self.after(500, self._watch_3d)
+        self._sel_poll_id = self.after(self.SELECTION_POLL, self._poll_3d_selection)
         self.after(300, self._auto_start_3d)
 
         if path:
@@ -672,12 +673,29 @@ class App(tk.Tk):
         self.canvas.level = None if v == "all" else int(v)
         self.redraw_views()
 
-    def select(self, obj):
+    def select(self, obj, to_3d=True):
+        """to_3d False: the 3D view chose it, so don't send it back there."""
         self.selection = obj
         self.props.show(obj)
         self.tabs.select(0)
         self.redraw_views()
-        self._send_selection()
+        if to_3d:
+            self._send_selection()
+
+    SELECTION_POLL = 250  # ms between looks for selections made in the 3D view
+
+    def _poll_3d_selection(self):
+        """Selects in MLO Studio what the user selected in the 3D view
+        (the add-on's watch command)."""
+        try:
+            if self._cw_state == "on":
+                got = cwview.read_selected()
+                if got is not None:
+                    obj = cwview.selected_object(self.project, *got)
+                    if obj is not self.selection:
+                        self.select(obj, to_3d=False)
+        finally:
+            self._sel_poll_id = self.after(self.SELECTION_POLL, self._poll_3d_selection)
 
     def changed(self):
         self.history.record(self.project)  # a step to undo
@@ -1145,6 +1163,7 @@ class App(tk.Tk):
                 self.cw_msg.place_forget()
                 cwview.send(["tools", str(self.tools_host.winfo_id())])  # its tools panel: sidebar
                 self._send_lock()
+                cwview.start_watch()  # selections made in the 3D view come back
                 # Show the open interior straight away (it appears once the
                 # world has loaded). Quietly: a project that can't be shown
                 # yet just leaves the status-bar note.
@@ -1202,6 +1221,7 @@ class App(tk.Tk):
             return
         try:
             xml_files, frame = cwview.write_xml(self.project)
+            imported = self.project.imported  # read here: the worker mustn't touch the project
             assets = cwview.asset_files(self.project)
         except cwview.ViewError as ex:
             tell(str(ex))
@@ -1224,7 +1244,8 @@ class App(tk.Tk):
 
         def work():
             try:
-                result.append((cwview.show(xml_files, frame, cw, assets, embed), None))
+                result.append((cwview.show(xml_files, frame, cw, assets, embed,
+                                           own_room_boxes=not imported), None))
             except cwview.ViewError as ex:
                 result.append((None, str(ex)))
             except Exception as ex:  # noqa: BLE001 - shown to the user, not swallowed

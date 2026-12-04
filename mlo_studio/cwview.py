@@ -14,7 +14,7 @@ import tempfile
 
 from . import cwconvert, walls
 from .model import Project
-from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
+from .xmlgen import build_ytyp, build_ymap, mlo_entities, ymap_name, ytyp_name
 
 PIPE = r"\\.\pipe\MloStudio.CodeWalker"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -178,12 +178,16 @@ def start(exe: str, codewalker: str, fields: list[str] | None = None,
 
 
 def show(xml_files: list[str], frame_: list[float], codewalker: str,
-         assets: list[str] | None = None, embed: int | None = None) -> str:
+         assets: list[str] | None = None, embed: int | None = None,
+         own_room_boxes: bool = True) -> str:
     """Converts and shows in CodeWalker, after any asset files (see
     asset_files). Returns a status message. Slow (conversion, maybe a first
-    build of the add-on): call it off the UI thread."""
+    build of the add-on): call it off the UI thread. own_room_boxes: outline
+    rooms with their own boxes (MLO Studio's interiors), not boxes CodeWalker
+    works out from their props (imported ones, whose stored boxes are often
+    wrong)."""
     fields = command(frame_, (assets or []) + convert(xml_files, codewalker))
-    if send(fields):
+    if send(["roomboxes", "1" if own_room_boxes else "0"]) and send(fields):
         return "Sent to CodeWalker."
     start(addon_exe(codewalker), codewalker, fields, embed)
     return "Starting CodeWalker... the interior shows once the world has loaded."
@@ -198,13 +202,58 @@ def open_3d_view(codewalker: str, host: int) -> None:
 
 def selection_fields(p: Project, obj) -> list[str]:
     """The `select` command for what's selected in MLO Studio: its position
-    in the .ytyp (rooms start at 1, after limbo)."""
+    in the .ytyp (rooms start at 1, after limbo; entities as mlo_entities)."""
     for kind, items, first in (("room", p.rooms, 1), ("portal", p.portals, 0),
-                               ("entity", p.entities, 0)):
+                               ("entity", mlo_entities(p), 0)):
         for i, item in enumerate(items):
             if item is obj:
                 return ["select", kind, str(i + first)]
     return ["select", "none"]
+
+
+def selected_object(p: Project, kind: str, n: int):
+    """The other way: what the user selected in the 3D view (as the add-on
+    reports it) as one of the project's objects. A room's generated shell
+    gives the room; the exterior, or anything else, None."""
+    if kind == "entity":
+        ents = mlo_entities(p)
+        if 0 <= n < len(ents):
+            e = ents[n]
+            if e.id.startswith("shell:"):
+                return p.room_by_id(e.room)
+            return e
+    if kind == "room" and 1 <= n <= len(p.rooms):
+        return p.rooms[n - 1]
+    return None
+
+
+def selected_file() -> str:
+    return os.path.join(view_folder(), "selected.txt")
+
+
+def start_watch(path: str | None = None) -> bool:
+    """Asks the add-on to report the user's selections in the 3D view to
+    `path` (see read_selected). False if it isn't running."""
+    path = path or selected_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    return send(["watch", path])
+
+
+def read_selected(path: str | None = None):
+    """(kind, n) once the user has selected something new in the 3D view
+    ("none" with n None for nothing), else None. Each report is read once."""
+    path = path or selected_file()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            fields = fh.read().split()
+        os.remove(path)
+    except OSError:
+        return None
+    if len(fields) == 2 and fields[0] in ("entity", "room") and fields[1].isdigit():
+        return fields[0], int(fields[1])
+    return "none", None
 
 
 def say(text: str) -> bool:

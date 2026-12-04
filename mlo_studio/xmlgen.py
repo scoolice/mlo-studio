@@ -263,6 +263,15 @@ def _new_mlo_el(p: Project) -> ET.Element:
     return el
 
 
+def mlo_entities(p: Project) -> list:
+    """The MLO's entities in .ytyp order (not those in entity sets). Walls MLO
+    Studio makes are built into room shells (walls.py): the entities placing
+    wall types are left out, and the shells come after the real entities.
+    CodeWalker numbers them the same way (cwview, the 3D view's selection)."""
+    return ([e for e in p.entities if not e.entity_set and walls.wall_of(p, e) is None]
+            + walls.shell_entities(p))
+
+
 def build_mlo_element(p: Project) -> ET.Element:
     if p.mlo_raw:
         mlo = ET.fromstring(p.mlo_raw)
@@ -274,11 +283,7 @@ def build_mlo_element(p: Project) -> ET.Element:
     else:
         mlo = _new_mlo_el(p)
 
-    # Walls MLO Studio makes are built into room shells (walls.py): the
-    # entities placing wall types are left out, and the shells added after
-    # the real entities.
-    base = ([e for e in p.entities if not e.entity_set and walls.wall_of(p, e) is None]
-            + walls.shell_entities(p))
+    base = mlo_entities(p)
     index = {e.id: i for i, e in enumerate(base)}
     on_portal = {eid for pt in p.portals for eid in pt.attached}
     room_lists = {i: [] for i in range(len(p.rooms) + 1)}
