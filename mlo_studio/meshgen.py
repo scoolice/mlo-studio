@@ -4,8 +4,8 @@ MLO Studio building walls itself (see HANDOFF.md, "the one-stop shop"):
 straight wall pieces with rectangular holes (Slab), as
 
   * a model (.ydr.xml) with a small generated texture (.dds) embedded, and
-  * a collision (.ybn.xml) made of boxes, which is what stops you walking
-    through it in game.
+  * a collision (.ybn.xml) made of boxes (and triangles for shaped floors),
+    which is what stops you walking through it in game.
 
 CodeWalker converts both to the binary files FiveM streams (cwconvert).
 The XML follows what CodeWalker exports for Rockstar's own files
@@ -35,6 +35,15 @@ class Mesh:
         self.normals += [normal] * 4
         self.uvs += uvs
         self.indices += [base, base + 1, base + 2, base + 2, base + 3, base]
+
+    def tri(self, corners, normal, uvs):
+        """Adds a flat triangle, counter-clockwise seen from the normal side.
+        (quads() only works on meshes made of quads alone.)"""
+        base = len(self.positions)
+        self.positions += corners
+        self.normals += [normal] * 3
+        self.uvs += uvs
+        self.indices += [base, base + 1, base + 2]
 
     def bounds(self):
         xs, ys, zs = zip(*self.positions)
@@ -394,6 +403,63 @@ def archetype_ytyp_xml(file_name: str, models: list) -> str:
 """
 
 
+def triangulate(pts) -> list:
+    """Splits a simple polygon (x, y) going counter-clockwise into triangles
+    (index triples, counter-clockwise), by clipping ears."""
+    idx = list(range(len(pts)))
+    out = []
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    def inside(p, a, b, c):
+        return cross(a, b, p) >= -EPS and cross(b, c, p) >= -EPS and cross(c, a, p) >= -EPS
+
+    guard = 0
+    while len(idx) > 3 and guard < 10000:
+        guard += 1
+        n = len(idx)
+        for k in range(n):
+            i, j, m = idx[k - 1], idx[k], idx[(k + 1) % n]
+            a, b, c = pts[i], pts[j], pts[m]
+            if cross(a, b, c) <= EPS:
+                continue  # not a convex corner
+            if any(inside(pts[q], a, b, c) for q in idx if q not in (i, j, m)
+                   and pts[q] not in (a, b, c)):
+                continue
+            out.append((i, j, m))
+            idx.pop(k)
+            break
+        else:
+            break  # no ear (shouldn't happen for a simple polygon): fan the rest
+    for k in range(1, len(idx) - 1):
+        out.append((idx[0], idx[k], idx[k + 1]))
+    return out
+
+
+def flat_polygon(m: Mesh, pts, z: float, up: bool) -> None:
+    """A horizontal polygon (x, y corners, counter-clockwise from above) at
+    height z, facing up or down. UVs are 1 per metre, as _face's."""
+    normal = (0.0, 0.0, 1.0 if up else -1.0)
+    for i, j, k in triangulate(pts):
+        tri = [pts[i], pts[j], pts[k]] if up else [pts[k], pts[j], pts[i]]
+        m.tri([(x, y, z) for x, y in tri], normal, [(x, y) for x, y in tri])
+
+
+def prism_triangles(pts, z1: float, z2: float, place=None) -> list:
+    """Collision triangles (3 vertices each) closing a vertical prism: the
+    polygon `pts` (counter-clockwise from above) from z1 up to z2."""
+    place = place or (lambda q: q)
+    out = []
+    for i, j, k in triangulate(pts):
+        out.append([place((*pts[i], z2)), place((*pts[j], z2)), place((*pts[k], z2))])
+        out.append([place((*pts[k], z1)), place((*pts[j], z1)), place((*pts[i], z1))])
+    for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+        a1, b1, b2, a2 = (place(q) for q in ((ax, ay, z1), (bx, by, z1), (bx, by, z2), (ax, ay, z2)))
+        out += [[a1, b1, b2], [b2, a2, a1]]
+    return out
+
+
 def box_corners(box, place=None):
     """The 4 vertices GTA uses for a box: two opposite corners of each pair
     of faces (as in Rockstar's files), optionally placed by `place`, a function
@@ -403,12 +469,14 @@ def box_corners(box, place=None):
     return [place(p) for p in pts] if place else pts
 
 
-def ybn_xml(boxes: list, material: int = 0) -> str:
+def ybn_xml(boxes: list, material: int = 0, triangles: list = ()) -> str:
     """A collision made of boxes, each given by its 4 vertices (box_corners),
+    and triangles (3 vertices, counter-clockwise from the solid's outside),
     in the interior's own space. `material` is a GTA collision material
     number (0 is the default). CodeWalker builds the BVH (the lookup tree)
-    itself when it converts the file."""
-    pts = [p for b in boxes for p in b]
+    itself when it converts the file. Rockstar's files mix both in one
+    GeometryBVH, with f1-f3 (neighbours) 0."""
+    pts = [p for b in boxes for p in b] + [p for t in triangles for p in t]
     lo = tuple(min(p[i] for p in pts) for i in range(3))
     hi = tuple(max(p[i] for p in pts) for i in range(3))
     centre, radius = _sphere(lo, hi)
@@ -416,6 +484,10 @@ def ybn_xml(boxes: list, material: int = 0) -> str:
                       for p in pts)  # offsets from GeometryCenter
     polys = "\n".join(f'     <Box m="0" v1="{4 * i}" v2="{4 * i + 1}" v3="{4 * i + 2}" v4="{4 * i + 3}" />'
                       for i in range(len(boxes)))
+    first = 4 * len(boxes)
+    polys += "".join(f'\n     <Triangle m="0" v1="{first + 3 * i}" v2="{first + 3 * i + 1}" '
+                     f'v3="{first + 3 * i + 2}" f1="0" f2="0" f3="0" />'
+                     for i in range(len(triangles)))
 
     def head(pad, margin):  # the fields every bound starts with
         lines = [_xyz("BoxMin", lo, pad), _xyz("BoxMax", hi, pad), _xyz("BoxCenter", centre, pad),

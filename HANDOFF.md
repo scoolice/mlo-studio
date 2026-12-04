@@ -128,7 +128,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 182 tests
+python -m unittest discover -s tests -v        # 199 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -376,8 +376,47 @@ Built and working:
     (`Application.ThreadException` in `Program.Run`). Right-clicking the
     interior used to crash `EditYmapEntityPanel` with a disposed TabControl
     left over from a project the add-on had closed.
-  - Not done: textures (plan step 3), walls at angles other than
-    multiples of 90°, and any test in game.
+  - **Shaped rooms** (Dec 3, main PC; the owner checked it in the 3D view):
+    `Room.outline` is the room's corners as **fractions of its box**
+    ([u, v], u from x1 to x2), so every existing move/resize of x1..y2 moves
+    or stretches the shape and the two can never disagree; `normalize`
+    mirrors the fractions when it swaps ends. `corners()` (always
+    counter-clockwise), `set_corners()` (box = bounds), `shaped` (False for
+    None or a plain rectangle outline, which then goes through exactly the
+    old code: DinerBase's output was checked byte-identical), and
+    `contains_xy` is point-in-polygon, so `walls._room_at` (which room a
+    wall face belongs to), `room_at` and click hit-testing all use the
+    shape. That was the reason for the feature: a box covering an outside
+    corner filed the angled wall's outer face under the room, so it
+    vanished from the street.
+    - `walls._edges` gives angled edges as ("a", (dx, dy, c)) lines; they
+      group and merge like X/Y lines. `_line_frame` places all three kinds.
+    - Corners at other angles are **mitred**: `_joints` makes a `Joint`
+      (a 4-corner piece filling the outside of the turn) and both runs stop
+      short by `cut` = half thickness x tan(turn/2). Square corners keep the
+      old rule (X runs stick out by half the thickness).
+    - Floors, ceilings, roofs and undersides of shaped rooms are
+      triangulated (`meshgen.triangulate`, ear clipping; `Mesh.tri`), the
+      roof inset by `offset_outline`. Collision for them and the joints is
+      triangles (`collision_triangles`, `meshgen.prism_triangles`;
+      `ybn_xml(triangles=...)`). Boxes and triangles share one GeometryBVH,
+      as in Rockstar's `v_shop_247.ybn` (f1-f3 = 0); read back after
+      conversion: 7 boxes, 56 triangles.
+    - UI: room property "Change its shape" / "Make it a plain box again";
+      top view corner squares and side-midpoint dots (drag adds a corner),
+      double-click a corner removes it; `polygon_problem` (crossing sides,
+      corners on top of each other, under 3) puts a bad drag back and is a
+      validation error. Front/side views still show and resize the box,
+      which stretches the shape.
+    - Not done: a click-the-corners drawing tool (shapes start from a
+      rectangle), placed walls meeting room walls at angles (no joints).
+  - **Collision room numbers (to fix before testing in game):** every
+    collision polygon MLO Studio writes has `RoomID 0` (outside). Rockstar's
+    `v_shop_247.ybn` uses 1 and 2 on some materials, and as far as we know
+    the game uses the room number of the surface you stand on to decide
+    which room you are in. Give each room's floor its room's number (a
+    material per room in `ybn_xml`).
+  - Not done: textures (plan step 3), and any test in game.
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findmlo.ps1` finds which `.ytyp` defines an interior and which placement
     ymaps put interiors near a position;

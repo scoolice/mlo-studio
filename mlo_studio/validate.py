@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from .model import Project, Room, Portal, Entity, LIMBO, UNLISTED
+from .model import Project, Room, Portal, Entity, LIMBO, UNLISTED, polygon_problem
 from . import walls
 from .cwbridge import room_values, portal_values, entity_values
 
@@ -95,6 +95,10 @@ def _validate(p: Project) -> list[Issue]:
             add(ERROR, f"Room '{r.name}' is too small (under 10 cm across).", r)
         if r.height <= 0.1:
             add(ERROR, f"Room '{r.name}' has no height (ceiling must be above floor).", r)
+        if r.outline is not None and polygon_problem(r.corners()):
+            add(ERROR, f"Room '{r.name}' has a shape that can't be built: "
+                       f"{polygon_problem(r.corners())}.", r,
+                hint="Move its corners, or use 'Make it a plain box again'.")
         if not r.timecycle:
             add(WARN, f"Room '{r.name}' has no timecycle.", r,
                 hint="Without one the lighting/fog inside can look wrong.")

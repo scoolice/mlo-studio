@@ -210,6 +210,14 @@ For simple rooms, MLO Studio can build the shell itself:
 - Select a room and tick "Build walls, floor and ceiling". Walls sit on the
   room's edges, so two rooms side by side share one wall. Set the walls'
   thickness in the project settings (click empty space).
+- Rooms don't have to be rectangles. Select a room and click "Change its
+  shape". Then drag its corners in the top view, drag the dot in the middle
+  of a side to add a corner there (e.g. to cut a corner off at an angle),
+  and double-click a corner to remove it. Walls, floor and ceiling follow
+  the shape, and doors and windows work on angled walls too. "Make it a
+  plain box again" undoes the shape. (The game itself only stores a box
+  around each room; MLO Studio uses the shape to decide what is inside, so
+  keep the shape to the inside of your walls.)
 - For a free-standing wall, add a wall type under Walls in the project
   settings and place it like a prop. Turn it with its Heading.
 - Doors and windows are openings: pick "Draw opening" (O) and drag along a

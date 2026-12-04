@@ -443,5 +443,70 @@ class ImportedInUi(unittest.TestCase):
         self.assertTrue(self.app.pane3d.winfo_ismapped())
 
 
+@unittest.skipUnless(HAVE_TK, "no display")
+class ShapedRoomInUi(unittest.TestCase):
+    def setUp(self):
+        from mlo_studio import app as A
+        from mlo_studio.model import Project, Room
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"APPDATA": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("_first_run", "_auto_start_3d"):
+            m = mock.patch.object(A.App, name, lambda self: None)
+            m.start()
+            self.addCleanup(m.stop)
+        self.app = A.App()
+        self.addCleanup(self.app.destroy)
+        p = Project(name="shop", resource_name="shop")
+        p.rooms.append(Room("main", 0, 0, 6, 4, 0, 3, make_walls=True))
+        self.app._set_project(p)
+        self.app.update()
+        self.c = self.app.canvas
+        self.c.fit_view()
+        self.room = self.app.project.rooms[0]
+        self.app.select(self.room)
+        self.app.shape_room(self.room)
+        self.app.update()
+
+    def drag(self, start, end):
+        a, b = self.c.w2s(*start), self.c.w2s(*end)
+        self.c.on_down(SimpleNamespace(x=a[0], y=a[1]))
+        self.c.on_move(SimpleNamespace(x=b[0], y=b[1]))
+        self.c.on_up(SimpleNamespace(x=b[0], y=b[1]))
+
+    def corners(self):
+        return [tuple(round(v, 3) for v in c) for c in self.app.project.rooms[0].corners()]
+
+    def test_cut_a_corner_then_undo(self):
+        self.assertEqual(self.corners(), [(0, 0), (6, 0), (6, 4), (0, 4)])
+        self.drag((6, 2), (6, 2.5))       # the dot in the middle of the east side: a new corner
+        self.drag((6, 4), (4, 4))         # the north-east corner moves west: a cut corner
+        self.assertEqual(self.corners(), [(0, 0), (6, 0), (6, 2.5), (4, 4), (0, 4)])
+        self.assertFalse(self.room.contains_xy(5.5, 3.8))
+        self.app.undo()
+        self.assertEqual(self.corners(), [(0, 0), (6, 0), (6, 2.5), (6, 4), (0, 4)])
+
+    def test_crossing_shape_is_put_back(self):
+        self.drag((6, 4), (3, -2))  # past the south side: the sides would cross
+        self.assertEqual(self.corners(), [(0, 0), (6, 0), (6, 4), (0, 4)])
+        self.assertIn("cross", self.app.status["text"])
+
+    def test_double_click_removes_a_corner(self):
+        x, y = self.c.w2s(6, 4)
+        self.c.on_double(SimpleNamespace(x=x, y=y))
+        self.assertEqual(self.corners(), [(0, 0), (6, 0), (0, 4)])
+        x, y = self.c.w2s(6, 0)
+        self.c.on_double(SimpleNamespace(x=x, y=y))  # 3 must stay
+        self.assertEqual(len(self.corners()), 3)
+
+    def test_plain_box_again(self):
+        self.drag((6, 4), (4, 4))
+        self.app.unshape_room(self.app.project.rooms[0])
+        self.assertIsNone(self.app.project.rooms[0].outline)
+        self.assertEqual(self.app.project.rooms[0].bounds(), ((0, 0, 0), (6, 4, 3)))
+
+
 if __name__ == "__main__":
     unittest.main()

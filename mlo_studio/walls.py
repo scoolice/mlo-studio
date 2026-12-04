@@ -158,6 +158,8 @@ def room_wall_parts(p: Project) -> list:
         for x1, y1, z1, x2, y2, z2 in piece.slab.solid_boxes():
             corners = [piece.place((x, y, 0.0))[:2] for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
             out.append((corners, z1, z2, z1 <= piece.slab.z1 + meshgen.EPS))
+    for j in _joints(p).values():
+        out.append((j.corners, j.z1, j.z2, True))
     return out
 
 
@@ -173,26 +175,140 @@ class Piece:
 
 def _edges(p: Project):
     """Every walled room's edges as (axis, line, a1, a2, z1, z2): along X
-    ("x", at y = line) or along Y ("y", at x = line)."""
+    ("x", at y = line), along Y ("y", at x = line), or at an angle ("a",
+    line = (dx, dy, c): the direction and the distance c of the line from
+    the origin, measured along the direction's left normal (-dy, dx));
+    a1 < a2 are positions along the line."""
     out = []
     for r in walled_rooms(p):
         (x1, y1, z1), (x2, y2, z2) = r.bounds()
-        out += [("x", y1, x1, x2, z1, z2), ("x", y2, x1, x2, z1, z2),
-                ("y", x1, y1, y2, z1, z2), ("y", x2, y1, y2, z1, z2)]
+        if not r.shaped:
+            out += [("x", y1, x1, x2, z1, z2), ("x", y2, x1, x2, z1, z2),
+                    ("y", x1, y1, y2, z1, z2), ("y", x2, y1, y2, z1, z2)]
+            continue
+        pts = r.corners()
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            axis, line, a1, a2 = _line_of(a, b)
+            out.append((axis, line, min(a1, a2), max(a1, a2), z1, z2))
     return out
+
+
+ANGLE_EPS = 1e-4  # an edge closer than this to along X or Y counts as along it
+
+
+def _line_of(a, b):
+    """The line an edge lies on, in _edges' terms: (axis, line, a1, a2),
+    where a1 and a2 are where a and b are along it."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = math.hypot(dx, dy)
+    dx, dy = dx / L, dy / L
+    if abs(dy) < ANGLE_EPS:
+        return "x", (a[1] + b[1]) / 2, a[0], b[0]
+    if abs(dx) < ANGLE_EPS:
+        return "y", (a[0] + b[0]) / 2, a[1], b[1]
+    if dx < 0:  # one direction per line, so rooms on both sides share it
+        dx, dy = -dx, -dy
+    dx, dy = round(dx, 6), round(dy, 6)
+    c = round(-dy * a[0] + dx * a[1], 4)
+    return "a", (dx, dy, c), dx * a[0] + dy * a[1], dx * b[0] + dy * b[1]
+
+
+def _line_frame(axis, line):
+    """A line's direction d, left normal n and the point at 0 along it."""
+    if axis == "x":
+        return (1.0, 0.0), (0.0, 1.0), (0.0, line)
+    if axis == "y":  # local X is +Y, local Y is -X (as room_pieces has always made them)
+        return (0.0, 1.0), (-1.0, 0.0), (line, 0.0)
+    dx, dy, c = line
+    return (dx, dy), (-dy, dx), (-dy * c, dx * c)
+
+
+def _key(axis, line):
+    return (axis, round(line, 4) if axis != "a" else line)
+
+
+@dataclass
+class Joint:
+    """Where a shaped room's wall turns at an angle other than 90 degrees:
+    both walls stop short by `cut` and this piece fills the corner (a mitre,
+    as a picture frame's corners). corners: (x, y) counter-clockwise."""
+    corners: list
+    z1: float
+    z2: float
+    cut: float
+    faces: list  # the outside faces: (a, b, outward normal), a to b counter-clockwise
+
+
+def _joints(p: Project) -> dict:
+    """(corner, line key) -> Joint, for each corner of a walled shaped room
+    where an edge at an angle meets another edge. Both walls meeting there
+    are cut short by the joint's `cut` (see room_pieces)."""
+    t = p.wall_thickness / 2
+    out = {}
+    for r in walled_rooms(p):
+        if not r.shaped:
+            continue
+        pts = r.corners()
+        n = len(pts)
+        for i in range(n):
+            a, v, b = pts[i - 1], pts[i], pts[(i + 1) % n]
+            ka, kb = _line_of(a, v), _line_of(v, b)
+            if ka[0] != "a" and kb[0] != "a":
+                continue  # two edges along X or Y: the usual corner (room_pieces)
+            da = _unit(a, v)
+            db = _unit(v, b)
+            turn = da[0] * db[1] - da[1] * db[0]
+            if abs(turn) < 1e-6:
+                continue  # straight on
+            na, nb = (-da[1], da[0]), (-db[1], db[0])
+            s = -1.0 if turn > 0 else 1.0  # the outside of the turn
+            k = 1.0 + na[0] * nb[0] + na[1] * nb[1]
+            miter = ((na[0] + nb[0]) / k * t, (na[1] + nb[1]) / k * t)
+            cut = abs(miter[0] * da[0] + miter[1] * da[1])
+            inner = (v[0] - s * miter[0], v[1] - s * miter[1])
+            outer = (v[0] + s * miter[0], v[1] + s * miter[1])
+            a_out = (v[0] - cut * da[0] + s * na[0] * t, v[1] - cut * da[1] + s * na[1] * t)
+            b_out = (v[0] + cut * db[0] + s * nb[0] * t, v[1] + cut * db[1] + s * nb[1] * t)
+            quad = [inner, a_out, outer, b_out]
+            if _area(quad) < 0:
+                quad.reverse()
+            faces = [(a_out, outer, (s * na[0], s * na[1])), (outer, b_out, (s * nb[0], s * nb[1]))]
+            if s > 0:  # keep each face counter-clockwise seen from outside
+                faces = [(y, x, nrm) for x, y, nrm in faces]
+            (_, _, z1), (_, _, z2) = r.bounds()
+            j = Joint(quad, z1, z2, cut, faces)
+            for kind in (ka, kb):
+                out[(round(v[0], 4), round(v[1], 4), _key(kind[0], kind[1]))] = j
+    return out
+
+
+def _unit(a, b):
+    L = math.dist(a, b)
+    return ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+
+
+def _area(pts):
+    return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1])) / 2
+
+
+def _point_on(axis, line, a):
+    d, _, o = _line_frame(axis, line)
+    return (o[0] + a * d[0], o[1] + a * d[1])
 
 
 def room_pieces(p: Project) -> list[Piece]:
     """The walls of the walled rooms: one run per stretch of line with the
-    same height, with holes where portals lie on it. The ends of runs along
+    same height, with holes where openings lie on it. The ends of runs along
     X stick out by half the thickness, filling the outside corners (runs
-    along Y end inside them)."""
+    along Y end inside them). Where a shaped room turns at another angle,
+    both runs stop short and a Joint fills the corner."""
     t = p.wall_thickness
+    joints = _joints(p)
     lines: dict = {}
     for axis, line, a1, a2, z1, z2 in _edges(p):
-        lines.setdefault((axis, round(line, 4)), []).append((a1, a2, z1, z2))
+        lines.setdefault(_key(axis, line), []).append((a1, a2, z1, z2))
     pieces = []
-    for (axis, line), spans in sorted(lines.items()):
+    for (axis, line), spans in sorted(lines.items(), key=lambda kv: kv[0]):  # each axis sorts by its own kind of line
         cuts = sorted({v for s in spans for v in s[:2]})
         runs = []  # [a1, a2, z1, z2]
         for a, b in zip(cuts, cuts[1:]):
@@ -205,38 +321,55 @@ def room_pieces(p: Project) -> list[Piece]:
             else:
                 runs.append([a, b, z1, z2])
         for i, (a1, a2, z1, z2) in enumerate(runs):
-            if axis == "x":  # free ends stick out to fill the corners
-                if i == 0 or abs(runs[i - 1][1] - a1) > meshgen.EPS:
-                    a1 -= t / 2
-                if i == len(runs) - 1 or abs(runs[i + 1][0] - a2) > meshgen.EPS:
-                    a2 += t / 2
+            free1 = i == 0 or abs(runs[i - 1][1] - a1) > meshgen.EPS
+            free2 = i == len(runs) - 1 or abs(runs[i + 1][0] - a2) > meshgen.EPS
+            j1 = _joint_at(joints, axis, line, a1) if free1 else None
+            j2 = _joint_at(joints, axis, line, a2) if free2 else None
+            if j1:
+                a1 += j1.cut
+            elif axis == "x" and free1:  # free ends stick out to fill the corners
+                a1 -= t / 2
+            if j2:
+                a2 -= j2.cut
+            elif axis == "x" and free2:
+                a2 += t / 2
             holes, frames = [], []
             for o in openings_on(p, axis, line):
-                h1, h2 = sorted((o.x1, o.x2) if axis == "x" else (o.y1, o.y2))
+                h1, h2 = sorted(_along(axis, line, o))
                 hole = (h1 - a1, min(o.z1, o.z2), h2 - a1, max(o.z1, o.z2))
                 if o.depth > t + meshgen.EPS:
                     frames.append(hole + (o.depth,))
                 else:
                     holes.append(hole)
             slab = meshgen.Slab(a2 - a1, z1, z2, -t / 2, t / 2, _no_overlaps(holes), frames)
-            if axis == "x":  # local X is +X, local Y is +Y
-                place = lambda q, a1=a1, line=line: (a1 + q[0], line + q[1], q[2])
-                turn = lambda n: n
-            else:  # local X is +Y, local Y is -X
-                place = lambda q, a1=a1, line=line: (line - q[1], a1 + q[0], q[2])
-                turn = lambda n: (-n[1], n[0], n[2])
+            d, n, o = _line_frame(axis, line)
+            place = lambda q, a1=a1, d=d, n=n, o=o: (o[0] + (a1 + q[0]) * d[0] + q[1] * n[0],
+                                                     o[1] + (a1 + q[0]) * d[1] + q[1] * n[1], q[2])
+            turn = lambda v, d=d, n=n: (v[0] * d[0] + v[1] * n[0], v[0] * d[1] + v[1] * n[1], v[2])
             pieces.append(Piece(slab, place, turn))
     return pieces
 
 
-def openings_on(p: Project, axis: str, line: float) -> list:
+def _joint_at(joints, axis, line, a):
+    x, y = _point_on(axis, line, a)
+    return joints.get((round(x, 4), round(y, 4), _key(axis, line)))
+
+
+def _along(axis, line, o):
+    """Where an opening's two ends are along a wall line."""
+    d, _, _ = _line_frame(axis, line)
+    return [x * d[0] + y * d[1] for x, y in ((o.x1, o.y1), (o.x2, o.y2))]
+
+
+def openings_on(p: Project, axis: str, line) -> list:
     """The openings lying on a wall line (within the wall's thickness), with
     some width."""
     t = p.wall_thickness
+    d, n, org = _line_frame(axis, line)
     out = []
     for o in p.openings:
-        a, b = (o.y1, o.y2) if axis == "x" else (o.x1, o.x2)
-        if abs(a - line) <= t / 2 + ON_LINE and abs(b - line) <= t / 2 + ON_LINE and o.width > meshgen.EPS:
+        across = [(x - org[0]) * n[0] + (y - org[1]) * n[1] for x, y in ((o.x1, o.y1), (o.x2, o.y2))]
+        if all(abs(c) <= t / 2 + ON_LINE for c in across) and o.width > meshgen.EPS:
             out.append(o)
     return out
 
@@ -244,7 +377,7 @@ def openings_on(p: Project, axis: str, line: float) -> list:
 def stray_openings(p: Project) -> list:
     """Openings that aren't on any wall (a room's or a placed one), so cut
     nothing."""
-    lines = {(axis, round(line, 4)) for axis, line, *_ in _edges(p)}
+    lines = {_key(axis, line) for axis, line, *_ in _edges(p)}
     cut = {id(o) for axis, line in lines for o in openings_on(p, axis, line)}
     for e, wall in wall_entities(p):
         holes, _ = _openings_through(p, e, wall, frames_too=False)
@@ -296,13 +429,12 @@ def _no_overlaps(holes):
 
 
 def _room_at(p: Project, pt):
-    """The room a point is in (inside its box, its edges included): a wall
-    face seen from there goes in that room's model."""
+    """The room a point is in (inside its shape, its edges included): a
+    wall face seen from there goes in that room's model."""
     x, y, z = pt
     for r in p.rooms:
-        (x1, y1, z1), (x2, y2, z2) = r.bounds()
-        if x1 - meshgen.EPS <= x <= x2 + meshgen.EPS and y1 - meshgen.EPS <= y <= y2 + meshgen.EPS \
-                and z1 - meshgen.EPS <= z <= z2 + meshgen.EPS:
+        (_, _, z1), (_, _, z2) = r.bounds()
+        if z1 - meshgen.EPS <= z <= z2 + meshgen.EPS and r.contains_xy(x, y, meshgen.EPS):
             return r
     return None
 
@@ -324,9 +456,23 @@ def shell_meshes(p: Project) -> dict:
             if r is not None and r.make_walls and normal[2] != 0:
                 continue  # a wall's top or bottom under a floor or ceiling: covered by it
             add(r.id if r else LIMBO, corners, normal, uvs)
+    for j in {id(j): j for j in _joints(p).values()}.values():
+        for a, b, (nx, ny) in j.faces:
+            corners = [(a[0], a[1], j.z1), (b[0], b[1], j.z1), (b[0], b[1], j.z2), (a[0], a[1], j.z2)]
+            u = lambda q: q[0] * -ny + q[1] * nx  # along the face
+            mid = ((a[0] + b[0]) / 2 + nx * 0.02, (a[1] + b[1]) / 2 + ny * 0.02, (j.z1 + j.z2) / 2)
+            r = _room_at(p, mid)
+            add(r.id if r else LIMBO, corners, (nx, ny, 0.0), [(u(c), -c[2]) for c in corners])
+        for z, up in ((j.z2, True), (j.z1, False)):
+            r = _room_at(p, (*_centre(j.corners), z + (0.02 if up else -0.02)))
+            if r is None or not r.make_walls:
+                meshgen.flat_polygon(out.setdefault(r.id if r else LIMBO, meshgen.Mesh()), j.corners, z, up)
     rooms = walled_rooms(p)
     for r in rooms:
         (x1, y1, z1), (x2, y2, z2) = r.bounds()
+        if r.shaped:
+            _shaped_floor_and_roof(p, r, out, rooms)
+            continue
         m = out.setdefault(r.id, meshgen.Mesh())
         meshgen._face(m, 2, 1, z1, x1, x2, y1, y2)    # floor
         meshgen._face(m, 2, -1, z2, x1, x2, y1, y2)   # ceiling
@@ -341,6 +487,39 @@ def shell_meshes(p: Project) -> dict:
             meshgen._face(ext, 2, 1, z2, x1 + t, x2 - t, y1 + t, y2 - t)
     order = [r.id for r in p.rooms] + [LIMBO]  # rooms in their order, then the outside
     return {k: out[k] for k in order if k in out and out[k].positions}
+
+
+def _centre(pts):
+    return (sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts))
+
+
+def offset_outline(pts, d: float) -> list:
+    """A counter-clockwise outline moved out by d (in for a negative d), with
+    mitred corners: each corner where its two moved edges meet."""
+    out = []
+    n = len(pts)
+    for i in range(n):
+        da, db = _unit(pts[i - 1], pts[i]), _unit(pts[i], pts[(i + 1) % n])
+        na, nb = (da[1], -da[0]), (db[1], -db[0])  # outward (right-hand) normals
+        k = 1.0 + na[0] * nb[0] + na[1] * nb[1]
+        out.append((pts[i][0] + (na[0] + nb[0]) / k * d, pts[i][1] + (na[1] + nb[1]) / k * d))
+    return out
+
+
+def _shaped_floor_and_roof(p: Project, r, out: dict, rooms) -> None:
+    """A shaped room's floor and ceiling, and from outside its underside and
+    roof inside the walls (as for a plain room)."""
+    (_, _, z1), (_, _, z2) = r.bounds()
+    pts = r.corners()
+    m = out.setdefault(r.id, meshgen.Mesh())
+    meshgen.flat_polygon(m, pts, z1, up=True)
+    meshgen.flat_polygon(m, pts, z2, up=False)
+    inner = offset_outline(pts, -p.wall_thickness / 2)
+    ext = out.setdefault(LIMBO, meshgen.Mesh())
+    if not _stacked(rooms, r, below=True):
+        meshgen.flat_polygon(ext, inner, z1, up=False)
+    if not _stacked(rooms, r, below=False):
+        meshgen.flat_polygon(ext, inner, z2, up=True)
 
 
 def _stacked(rooms, r, below: bool) -> bool:
@@ -404,10 +583,30 @@ def collision_boxes(p: Project, world: bool = False) -> list:
         out += [meshgen.box_corners(b, place) for b in piece.slab.solid_boxes()]
     t = p.wall_thickness / 2
     for r in walled_rooms(p):
+        if r.shaped:
+            continue  # collision_triangles
         (x1, y1, z1), (x2, y2, z2) = r.bounds()
         for box in ((x1 - t, y1 - t, z1 - SLAB, x2 + t, y2 + t, z1),
                     (x1 - t, y1 - t, z2, x2 + t, y2 + t, z2 + SLAB)):
             out.append(meshgen.box_corners(box, to_world))
+    return out
+
+
+def collision_triangles(p: Project, world: bool = False) -> list:
+    """Collision for what boxes can't do: shaped rooms' floors and ceilings,
+    and the corner joints of their walls."""
+    def to_world(pt):
+        return _turn(pt, p.heading, (p.pos_x, p.pos_y, p.pos_z)) if world else pt
+    out = []
+    for r in walled_rooms(p):
+        if not r.shaped:
+            continue
+        (_, _, z1), (_, _, z2) = r.bounds()
+        outer = offset_outline(r.corners(), p.wall_thickness / 2)
+        out += meshgen.prism_triangles(outer, z1 - SLAB, z1, to_world)
+        out += meshgen.prism_triangles(outer, z2, z2 + SLAB, to_world)
+    for j in {id(j): j for j in _joints(p).values()}.values():
+        out += meshgen.prism_triangles(j.corners, j.z1, j.z2, to_world)
     return out
 
 
@@ -422,11 +621,12 @@ def write_xml(p: Project, xml_dir: str, preview: bool = False) -> list[str]:
     with open(os.path.join(xml_dir, TEXTURE + ".dds"), "wb") as fh:
         fh.write(meshgen.plaster_dds())
     files = [(f"{name}.ydr", meshgen.ydr_xml(name, m, TEXTURE)) for name, m in models.items()]
-    boxes = collision_boxes(p)
-    if boxes:
-        files.append((f"{collision_name(p)}.ybn", meshgen.ybn_xml(boxes)))
+    boxes, tris = collision_boxes(p), collision_triangles(p)
+    if boxes or tris:
+        files.append((f"{collision_name(p)}.ybn", meshgen.ybn_xml(boxes, triangles=tris)))
         if preview:
-            files.append((f"{p.name}_preview.ybn", meshgen.ybn_xml(collision_boxes(p, world=True))))
+            files.append((f"{p.name}_preview.ybn", meshgen.ybn_xml(
+                collision_boxes(p, world=True), triangles=collision_triangles(p, world=True))))
     files.append((f"{ytyp_name(p)}.ytyp", meshgen.archetype_ytyp_xml(
         ytyp_name(p), [(name, m, LOD_DIST) for name, m in models.items()])))
     paths = []

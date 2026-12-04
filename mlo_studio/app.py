@@ -162,6 +162,22 @@ class PropsPanel(ttk.Frame):
                        command=lambda: self.app.fit_portal_to_opening(obj)).grid(
                 row=row + 1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
             row += 2
+        if isinstance(obj, Room):
+            if obj.outline is None:
+                ttk.Button(self, text="Change its shape (move its corners)",
+                           command=lambda: self.app.shape_room(obj)).grid(
+                    row=row, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+            else:
+                ttk.Label(self, wraplength=300, foreground="#666", justify="left", text=(
+                    "Drag a corner to move it. Drag the dot in the middle of a side to add "
+                    "a corner there. Double-click a corner to remove it. The game gets the "
+                    "box around the shape; walls, floor and ceiling follow the shape.")).grid(
+                    row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
+                ttk.Button(self, text="Make it a plain box again",
+                           command=lambda: self.app.unshape_room(obj)).grid(
+                    row=row + 1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+                row += 1
+            row += 1
         if isinstance(obj, Opening):
             ttk.Button(self, text="Add a portal over this opening",
                        command=lambda: self.app.add_portal_over(obj)).grid(
@@ -1487,6 +1503,23 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ openings and portals
     # Not linked: these copy one onto the other once; afterwards each moves on its own.
+    def shape_room(self, r):
+        """Lets the room's corners be moved (the top view shows them)."""
+        r.set_corners(r.corners())
+        self._reshow_props()
+        self.changed()
+        self.set_status("Drag the room's corners in the top view, or the dot in the middle "
+                        "of a side to add a corner.")
+
+    def unshape_room(self, r):
+        r.outline = None
+        self._reshow_props()
+        self.changed()
+
+    def _reshow_props(self):
+        self.props.obj = "unset"  # rebuild it: its buttons change
+        self.props.show(self.selection)
+
     def fit_portal_to_opening(self, pt):
         """Snaps a portal to the opening it sits on (the nearest one along
         the same stretch of wall)."""

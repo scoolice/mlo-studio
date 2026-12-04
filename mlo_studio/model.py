@@ -3,7 +3,9 @@
 Coordinates are MLO-local metres (the same space you model in Blender,
 with the interior's origin at 0,0,0). X = east, Y = north, Z = up.
 Rooms are axis-aligned boxes, which is exactly how GTA stores room
-bounds in a .ytyp, so what you draw here is what the game gets.
+bounds in a .ytyp, so what you draw here is what the game gets. A room can
+also have a shape (Room.outline, MLO Studio only): its walls, floor and
+ceiling follow the shape, and the game gets the box around it.
 """
 from __future__ import annotations
 
@@ -27,6 +29,48 @@ def new_id() -> str:
     return uuid.uuid4().hex[:8]
 
 
+def polygon_area(pts) -> float:
+    """Signed area: positive when the corners go counter-clockwise."""
+    return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1])) / 2
+
+
+def in_polygon(x: float, y: float, pts, eps: float = 1e-6) -> bool:
+    """True inside the polygon or within eps of its edges."""
+    inside = False
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / L2))
+        if math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)) <= eps:
+            return True
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * dx / dy:
+            inside = not inside
+    return inside
+
+
+def polygon_problem(pts) -> str:
+    """Why a room shape can't be built, or "" if it's fine."""
+    n = len(pts)
+    if n < 3:
+        return "it needs at least 3 corners"
+    for i in range(n):
+        if math.dist(pts[i], pts[(i + 1) % n]) < 0.05:
+            return "two corners are on top of each other"
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        for j in range(i + 2, n):
+            if (j + 1) % n == i:
+                continue  # neighbouring edges share a corner
+            c, d = pts[j], pts[(j + 1) % n]
+            if cross(a, b, c) * cross(a, b, d) < 0 and cross(c, d, a) * cross(c, d, b) < 0:
+                return "its sides cross each other"
+    if abs(polygon_area(pts)) < 0.01:
+        return "it has no floor area"
+    return ""
+
+
 @dataclass
 class Room:
     name: str
@@ -47,14 +91,49 @@ class Room:
     # The box stored in the imported file, [x1, y1, z1, x2, y2, z2], when it
     # disagreed with the room's walls and the room is shown where its walls are.
     file_box: list | None = None
+    # A shaped room (MLO Studio only): its corners as fractions of its box,
+    # [u, v] with u from x1 to x2 and v from y1 to y2. Moving or resizing
+    # the box moves or stretches the shape with it, so they always agree.
+    # None for a plain box. The game still gets the box (`bounds`).
+    outline: list | None = None
 
     def normalize(self) -> None:
         if self.x1 > self.x2:
             self.x1, self.x2 = self.x2, self.x1
+            if self.outline:
+                self.outline = [[1.0 - u, v] for u, v in self.outline]
         if self.y1 > self.y2:
             self.y1, self.y2 = self.y2, self.y1
+            if self.outline:
+                self.outline = [[u, 1.0 - v] for u, v in self.outline]
         if self.z1 > self.z2:
             self.z1, self.z2 = self.z2, self.z1
+
+    def corners(self) -> list:
+        """The room's floor outline as (x, y) corners, counter-clockwise seen
+        from above. A plain room's 4 start at (x1, y1)."""
+        if not self.outline:
+            (x1, y1, _), (x2, y2, _) = self.bounds()
+            return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+        pts = [(self.x1 + u * (self.x2 - self.x1), self.y1 + v * (self.y2 - self.y1))
+               for u, v in self.outline]
+        return pts if polygon_area(pts) >= 0 else pts[::-1]
+
+    def set_corners(self, pts) -> None:
+        """Makes the room this shape: its box becomes the shape's bounds."""
+        xs, ys = [x for x, _ in pts], [y for _, y in pts]
+        self.x1, self.x2, self.y1, self.y2 = min(xs), max(xs), min(ys), max(ys)
+        w, d = (self.x2 - self.x1) or 1.0, (self.y2 - self.y1) or 1.0
+        self.outline = [[(x - self.x1) / w, (y - self.y1) / d] for x, y in pts]
+
+    @property
+    def shaped(self) -> bool:
+        """True if the room isn't just its box (a shape that isn't a plain
+        rectangle)."""
+        if not self.outline:
+            return False
+        box = {(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)}
+        return len(self.outline) != 4 or {(round(u, 6), round(v, 6)) for u, v in self.outline} != box
 
     @property
     def width(self) -> float:
@@ -69,8 +148,10 @@ class Room:
         return self.z2 - self.z1
 
     def contains_xy(self, x: float, y: float, eps: float = 1e-6) -> bool:
-        return (min(self.x1, self.x2) - eps <= x <= max(self.x1, self.x2) + eps
-                and min(self.y1, self.y2) - eps <= y <= max(self.y1, self.y2) + eps)
+        if not (min(self.x1, self.x2) - eps <= x <= max(self.x1, self.x2) + eps
+                and min(self.y1, self.y2) - eps <= y <= max(self.y1, self.y2) + eps):
+            return False
+        return not self.shaped or in_polygon(x, y, self.corners(), eps)
 
     def contains(self, x: float, y: float, z: float, eps: float = 0.05) -> bool:
         return self.contains_xy(x, y, eps) and self.z1 - eps <= z <= self.z2 + eps

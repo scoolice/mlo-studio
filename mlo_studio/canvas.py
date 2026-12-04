@@ -5,7 +5,7 @@ import math
 import tkinter as tk
 
 from . import walls
-from .model import Room, Portal, Opening, Entity, LIMBO
+from .model import Room, Portal, Opening, Entity, LIMBO, polygon_problem
 
 ROOM_COLORS = ["#4b7bec", "#20bf6b", "#a55eea", "#fd9644", "#2bcbba",
                "#eb3b5a", "#f7b731", "#778ca3"]
@@ -44,6 +44,7 @@ class PlanCanvas(tk.Canvas):
         self.bind("<ButtonPress-1>", self.on_down)
         self.bind("<B1-Motion>", self.on_move)
         self.bind("<ButtonRelease-1>", self.on_up)
+        self.bind("<Double-Button-1>", self.on_double)
         self.bind("<Motion>", self.on_hover)
         for n in ("2", "3"):
             self.bind(f"<ButtonPress-{n}>", self._pan_start)
@@ -233,22 +234,19 @@ class PlanCanvas(tk.Canvas):
                 continue
             col = ROOM_COLORS[i % len(ROOM_COLORS)]
             (x1, y1, _), (x2, y2, _) = r.bounds()
-            corners = [self.w2s(x, y) for x, y in ((x1, y2), (x2, y2), (x2, y1), (x1, y1))]
-            flat = [c for pt in corners for c in pt]
+            flat = [c for x, y in r.corners() for c in self.w2s(x, y)]
             # With a map underneath, rooms are outlines so the map stays visible.
             self.create_polygon(*flat, fill="" if ul else _blend(col, BG, 0.22),
                                 outline=SEL if r is sel else col,
                                 width=3 if r is sel else 2)
-            lx, ly = corners[0]
+            lx, ly = self.w2s(x1, y2)  # the box's top-left
             self.create_text(lx + 6, ly + 4, text=r.name + ("  (locked)" if r.locked else ""),
                              fill="white", anchor="nw", font=("Segoe UI", 10, "bold"))
             self.create_text(lx + 6, ly + 21, fill="#c8ccd4", anchor="nw",
                              font=("Segoe UI", 8),
                              text=f"{r.width:g} x {r.depth:g} m  |  z {r.z1:g}-{r.z2:g}")
             if r is sel and not r.locked:
-                for hx, hy in corners:
-                    h = self.HANDLE / 2
-                    self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
+                self._draw_room_handles(r)
 
         # The walls rooms make for themselves: the parts on the floor, so doorways show.
         for corners, _, _, on_floor in walls.room_wall_parts(p):
@@ -256,12 +254,10 @@ class PlanCanvas(tk.Canvas):
                 self.create_polygon(*[v for c in corners for v in self.w2s(*c)],
                                     fill=WALL_FILL, outline="")
         if isinstance(sel, Room) and sel.make_walls and id(sel) in vis:  # its outline over them
-            (x1, y1, _), (x2, y2, _) = sel.bounds()
-            corners = [self.w2s(x, y) for x, y in ((x1, y2), (x2, y2), (x2, y1), (x1, y1))]
-            self.create_polygon(*[c for pt in corners for c in pt], fill="", outline=SEL, width=3)
-            for hx, hy in corners if not sel.locked else ():
-                h = self.HANDLE / 2
-                self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
+            self.create_polygon(*[c for x, y in sel.corners() for c in self.w2s(x, y)],
+                                fill="", outline=SEL, width=3)
+            if not sel.locked:
+                self._draw_room_handles(sel)
 
         for n, o in enumerate(p.openings, 1):  # holes in the walls (doorways, windows)
             a, b = self.w2s(o.x1, o.y1), self.w2s(o.x2, o.y2)
@@ -319,6 +315,30 @@ class PlanCanvas(tk.Canvas):
 
         self._draw_temp()
         self._draw_legend()
+
+    def _draw_room_handles(self, r):
+        """Squares on the corners; on a shaped room, also a dot in the middle
+        of each side (drag it to add a corner)."""
+        h = self.HANDLE / 2
+        for hx, hy in (self.w2s(x, y) for x, y in r.corners()):
+            self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
+        if r.outline is not None:
+            for hx, hy in self._midpoints(r):
+                self.create_oval(hx - h + 1, hy - h + 1, hx + h - 1, hy + h - 1,
+                                 fill=BG, outline=SEL, width=2)
+
+    def _midpoints(self, r):
+        pts = r.corners()
+        return [self.w2s((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(pts, pts[1:] + pts[:1])]
+
+    def _shape_handle_at(self, r, sx, sy):
+        """("corner", i) or ("side", i) under the pointer, for a shaped room."""
+        for kind, pts in (("corner", [self.w2s(x, y) for x, y in r.corners()]),
+                          ("side", self._midpoints(r))):
+            for i, (hx, hy) in enumerate(pts):
+                if abs(hx - sx) <= self.HANDLE and abs(hy - sy) <= self.HANDLE:
+                    return kind, i
+        return None
 
     def _portal_visible(self, pt, vis_ids):
         if self.level is None:
@@ -442,7 +462,19 @@ class PlanCanvas(tk.Canvas):
             return
 
         if self.tool == "select":
-            if isinstance(sel, Room) and not sel.locked:
+            if isinstance(sel, Room) and not sel.locked and sel.outline is not None:
+                at = self._shape_handle_at(sel, ev.x, ev.y)
+                if at is not None:
+                    pts = sel.corners()
+                    kind, i = at
+                    if kind == "side":  # a new corner in the middle of that side, dragged from there
+                        a, b = pts[i], pts[(i + 1) % len(pts)]
+                        pts.insert(i + 1, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+                        i += 1
+                    self._drag = {"kind": "corner", "obj": sel, "i": i, "pts": pts,
+                                  "orig": sel.corners(), "orig_box": _coords(sel), "added": kind == "side"}
+                    return
+            if isinstance(sel, Room) and not sel.locked and sel.outline is None:
                 c = self._room_corner_at(sel, ev.x, ev.y)
                 if c is not None:
                     sel.normalize()
@@ -484,7 +516,7 @@ class PlanCanvas(tk.Canvas):
             return
         wx, wy = self.s2w(ev.x, ev.y)
         kind = d["kind"]
-        if kind in ("move", "resize", "pend") and not d.get("active"):
+        if kind in ("move", "resize", "pend", "corner") and not d.get("active"):
             # A click with a little hand jitter must not snap things to the grid.
             if math.hypot(ev.x - self._press[0], ev.y - self._press[1]) < self.DRAG_START:
                 return
@@ -516,6 +548,9 @@ class PlanCanvas(tk.Canvas):
                 r.y1 = y
             else:
                 r.y2 = y
+        elif kind == "corner":
+            d["pts"][d["i"]] = self.snap_point(wx, wy)
+            d["obj"].set_corners(d["pts"])
         elif kind == "pend":
             pt = d["obj"]
             x, y = self.snap_point(wx, wy)
@@ -563,6 +598,15 @@ class PlanCanvas(tk.Canvas):
                 p.openings.append(o)
                 self.app.select(o)
                 self.app.changed()
+        elif kind == "corner" and d.get("active"):
+            r = d["obj"]
+            problem = polygon_problem(r.corners())
+            if problem:  # put it back
+                r.x1, r.y1, r.x2, r.y2 = d["orig_box"]
+                r.set_corners(d["orig"])
+                self.app.set_status(f"Can't make that shape: {problem}.")
+            else:
+                self.app.changed()
         elif kind == "resize" and d.get("active"):
             d["obj"].normalize()
             self.app.changed()
@@ -582,6 +626,28 @@ class PlanCanvas(tk.Canvas):
                 self.app.select(nxt)
                 self.app.set_status(f"Selected the {type(nxt).__name__.lower()} here "
                                     "(click again for the other).")
+        self.app.redraw_views()
+
+    def on_double(self, ev):
+        """Double-clicking a shaped room's corner removes it (3 must stay)."""
+        sel = self.app.selection
+        if self.tool != "select" or not isinstance(sel, Room) or sel.locked or sel.outline is None:
+            return
+        at = self._shape_handle_at(sel, ev.x, ev.y)
+        if not at or at[0] != "corner":
+            return
+        pts = sel.corners()
+        if len(pts) <= 3:
+            self.app.set_status("A room needs at least 3 corners.")
+            return
+        del pts[at[1]]
+        problem = polygon_problem(pts)
+        if problem:
+            self.app.set_status(f"Can't remove that corner: {problem}.")
+            return
+        self._drag = None
+        sel.set_corners(pts)
+        self.app.changed()
         self.app.redraw_views()
 
     def _default_heights(self):

@@ -343,8 +343,99 @@ class OneKindOfDoor(unittest.TestCase):
         self.assertIsNone(walls.opening_under(p, Portal(2.0, 3.0, 3.0, 3.0)))  # elsewhere
 
 
+def cut_corner():
+    """A 6 x 4 room with its north-east corner cut off at 45 degrees."""
+    p = Project(name="test_mlo", resource_name="test_mlo", pos_x=100.0)
+    r = Room("shop", 0, 0, 6, 4, 0, 3, make_walls=True)
+    r.set_corners([(0, 0), (6, 0), (6, 2), (4, 4), (0, 4)])
+    p.rooms.append(r)
+    return p, r
+
+
+class ShapedRooms(unittest.TestCase):
+    def test_box_is_the_shapes_bounds(self):
+        _, r = cut_corner()
+        self.assertTrue(r.shaped)
+        self.assertEqual(r.bounds(), ((0, 0, 0), (6, 4, 3)))
+        self.assertTrue(r.contains_xy(3, 2))
+        self.assertFalse(r.contains_xy(5.5, 3.5))  # in the box, but cut off
+
+    def test_rectangle_outline_is_a_plain_room(self):
+        p, r = cut_corner()
+        plain = Project.from_dict(p.to_dict())
+        plain.rooms[0].outline = None
+        r.set_corners([(0, 0), (6, 0), (6, 4), (0, 4)])
+        self.assertFalse(r.shaped)
+        self.assertEqual(walls.shell_meshes(p)[r.id], walls.shell_meshes(plain)[r.id])
+        self.assertEqual(walls.collision_boxes(p), walls.collision_boxes(plain))
+
+    def test_moving_and_flipping_the_box_keeps_the_shape(self):
+        _, r = cut_corner()
+        r.x1, r.x2 = r.x1 + 10, r.x2 + 10
+        self.assertIn((14.0, 4.0), [tuple(round(v, 6) for v in c) for c in r.corners()])
+        r.x1, r.x2 = r.x2, r.x1  # dragged past itself: mirrored, then tidied
+        before = sorted(tuple(round(v, 6) for v in c) for c in r.corners())
+        r.normalize()
+        self.assertEqual(sorted(tuple(round(v, 6) for v in c) for c in r.corners()), before)
+        self.assertLess(r.x1, r.x2)
+
+    def test_cut_off_corner_is_outside(self):
+        # The point of shaped rooms: the angled wall's outer face belongs to
+        # the outside, even though it's inside the room's box.
+        p, r = cut_corner()
+        meshes = walls.shell_meshes(p)
+        out = (round(0.5 ** 0.5, 3),) * 2 + (0.0,)
+        inward = tuple(-v for v in out[:2]) + (0.0,)
+        normals = lambda m: {tuple(round(v, 3) for v in n) for n in m.normals}
+        self.assertIn(out, normals(meshes[LIMBO]))
+        self.assertNotIn(out, normals(meshes[r.id]))
+        self.assertIn(inward, normals(meshes[r.id]))
+
+    def test_corners_are_mitred(self):
+        p, _ = cut_corner()
+        runs = sorted((tuple(round(v, 3) for v in piece.place((0, 0, 0))[:2]),
+                       tuple(round(v, 3) for v in piece.place((piece.slab.length, 0, 0))[:2]))
+                      for piece in walls.room_pieces(p))
+        cut = round(0.1 * (2 ** 0.5 - 1), 3)  # half the thickness x tan(22.5 degrees)
+        self.assertIn(((0.0, 0.0), (0.0, 4.0)), runs)  # the square corners as before
+        self.assertIn(((6.0, 0.0), (6.0, round(2 - cut, 3))), runs)  # stops short of the joint
+        self.assertEqual(len({id(j) for j in walls._joints(p).values()}), 2)
+        # Collision: the floor, ceiling and joints are triangles.
+        self.assertTrue(walls.collision_triangles(p))
+
+    def test_opening_on_the_angled_wall(self):
+        p, _ = cut_corner()
+        p.openings.append(Opening(5.5, 2.5, 4.5, 3.5, 0.0, 2.2))
+        self.assertEqual(walls.stray_openings(p), [])
+        angled = [pc for pc in walls.room_pieces(p) if pc.slab.holes]
+        self.assertEqual(len(angled), 1)
+        (h1, _, h2, _), = angled[0].slab.holes
+        self.assertAlmostEqual(h2 - h1, 2 ** 0.5, places=6)
+
+    def test_saved_and_undone(self):
+        p, r = cut_corner()
+        q = Project.from_dict(p.to_dict())
+        self.assertEqual(q.rooms[0].corners(), r.corners())
+
+    def test_bad_shapes(self):
+        from mlo_studio.model import polygon_problem
+        self.assertIn("cross", polygon_problem([(0, 0), (2, 2), (2, 0), (0, 2)]))
+        self.assertIn("3", polygon_problem([(0, 0), (1, 0)]))
+        self.assertIn("on top", polygon_problem([(0, 0), (1, 0), (1, 0.01), (0, 1)]))
+        self.assertEqual(polygon_problem(cut_corner()[1].corners()), "")
+
+
 @unittest.skipUnless(cwconvert.supported() and cwconvert.find_codewalker(), "needs CodeWalker")
 class CodeWalkerConverts(unittest.TestCase):
+    def test_shaped_room_converts(self):
+        p, _ = cut_corner()
+        p.openings.append(Opening(5.5, 2.5, 4.5, 3.5, 0.0, 2.2))
+        with tempfile.TemporaryDirectory() as d:
+            files = walls.write_xml(p, os.path.join(d, "xml"), preview=True)
+            names = cwconvert.convert(files, d, cwconvert.find_codewalker())
+            self.assertEqual(sorted(names), ["test_mlo.ybn", "test_mlo_exterior.ydr", "test_mlo_preview.ybn",
+                                             "test_mlo_room1.ydr", "test_mlo_walls.ytyp"])
+
     def test_all_files_convert(self):
         with tempfile.TemporaryDirectory() as d:
             files = walls.write_xml(project(), os.path.join(d, "xml"), preview=True)
