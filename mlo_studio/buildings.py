@@ -208,6 +208,13 @@ def reaching(p: Project, b: Building) -> list[tuple[Opening, CutBox]]:
     return out
 
 
+def on_buildings(p: Project) -> set[int]:
+    """id() of each opening that reaches one of the game's buildings. Those
+    get no frame in MLO Studio's walls: it would stick out past the game's
+    wall, which the opening cuts instead."""
+    return {id(o) for b in p.buildings for o, _ in reaching(p, b)}
+
+
 def cut_boxes(p: Project, b: Building) -> list[CutBox]:
     return [box for _, box in reaching(p, b)]
 

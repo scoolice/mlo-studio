@@ -597,9 +597,11 @@ steps; the owner said "start steps 1 and 2" on Dec 15:
      game's (checked: you see into the interior through the hole).
    - Not handled: the far-away LOD models (`id2_19.ymap`) aren't cut; a
      part with a moved `CompositeTransform` isn't cut.
-   - An opening deeper than the room's wall gets MLO Studio's frame, which
-     then sticks out past the game's wall (visible on the diner). Maybe skip
-     the frame where an opening is on a game building: ask the owner.
+   - An opening that reaches a game building gets **no frame** (decided by
+     the owner Dec 15): a frame deeper than the room's wall stuck out past
+     the diner's wall. It's a plain hole in MLO Studio's wall
+     (`buildings.on_buildings`, used by `walls.room_pieces` and
+     `_openings_through`).
 3. **Retexture** parts of it: not started.
 4. **Move/reshape** its parts: not started.
 

@@ -257,7 +257,8 @@ want a way in. MLO Studio can cut doorways and windows into it:
    seconds.
 3. Draw an opening (O) on its wall, as for your own walls, and give it a
    Depth deep enough to go right through the building's wall (try 1.2 m).
-   The 3D view shows the hole.
+   The 3D view shows the hole. (On a game building an opening never gets a
+   door frame, however deep it is.)
 4. Build the resource. It includes copies of the building's model and
    collision with the hole cut, under the game's own file names, so they
    replace the game's. Only files with a hole in them are included.

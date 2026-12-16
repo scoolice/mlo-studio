@@ -378,5 +378,21 @@ class Writing(unittest.TestCase):
         self.assertTrue(any("isn't on a wall" in i.message for i in validate_project(self.p)))
 
 
+class NoFrameOnBuildings(unittest.TestCase):
+    def test_deep_opening_on_a_building_has_no_frame(self):
+        from mlo_studio import walls
+        from mlo_studio.model import Room
+        p = Project(rooms=[Room("shop", 0, -2, 4, 0, 0, 3, make_walls=True)])
+        p.openings.append(Opening(1.5, 0, 2.5, 0, 0, 2, depth=1.2))  # deeper than the 0.2 m wall
+
+        def frames():
+            return [f for piece in walls.room_pieces(p) for f in piece.slab.frames]
+        self.assertEqual(len(frames()), 1)  # MLO Studio's own wall: framed
+        m = GameModel("wall", "x64j.rpf\\t\\t.rpf\\wall.ydr", pos=[0, 0, 0],
+                      bb_min=[0, -0.5, 0], bb_max=[4, 0.5, 3])
+        p.buildings.append(Building("wall", [m]))
+        self.assertEqual(frames(), [])  # it cuts the game's wall: no frame sticking out
+
+
 if __name__ == "__main__":
     unittest.main()

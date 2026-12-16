@@ -40,7 +40,7 @@ import os
 from dataclasses import dataclass
 from typing import Callable
 
-from . import meshgen
+from . import buildings, meshgen
 from .model import LIMBO, Entity, Opening, Project
 
 TEXTURE = "mlos_plaster"
@@ -77,6 +77,7 @@ def _openings_through(p: Project, e, wall, frames_too=True):
     along, across = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
     t = wall.thickness
     holes, frames = [], []
+    unframed = buildings.on_buildings(p)
     for o in p.openings:
         ends = []
         for x, y in ((o.x1, o.y1), (o.x2, o.y2)):
@@ -88,7 +89,7 @@ def _openings_through(p: Project, e, wall, frames_too=True):
             continue
         h1, h2 = sorted((a1, a2))
         hole = (h1, min(o.z1, o.z2) - e.z, h2, max(o.z1, o.z2) - e.z)
-        if o.depth > t + meshgen.EPS and frames_too:
+        if o.depth > t + meshgen.EPS and frames_too and id(o) not in unframed:
             frames.append(hole + (o.depth,))
         else:
             holes.append(hole)
@@ -309,6 +310,7 @@ def room_pieces(p: Project) -> list[Piece]:
     both runs stop short and a Joint fills the corner."""
     t = p.wall_thickness
     joints = _joints(p)
+    unframed = buildings.on_buildings(p)
     lines: dict = {}
     for axis, line, a1, a2, z1, z2 in _edges(p):
         lines.setdefault(_key(axis, line), []).append((a1, a2, z1, z2))
@@ -342,7 +344,7 @@ def room_pieces(p: Project) -> list[Piece]:
             for o in openings_on(p, axis, line):
                 h1, h2 = sorted(_along(axis, line, o))
                 hole = (h1 - a1, min(o.z1, o.z2), h2 - a1, max(o.z1, o.z2))
-                if o.depth > t + meshgen.EPS:
+                if o.depth > t + meshgen.EPS and id(o) not in unframed:
                     frames.append(hole + (o.depth,))
                 else:
                     holes.append(hole)
