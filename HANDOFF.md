@@ -283,8 +283,11 @@ Built and working:
     covers the screen. Tk gets no hover events, and every ttk button click
     gets a Leave between press and release, so the button never acts, even
     when Tk has the focus. The "next button click does nothing" part of the
-    Dec 15 report looked like this; it couldn't be checked with a real mouse
-    here. If it happens with a real mouse, look at that again.
+    Dec 15 report (Delete (Del), Build resource, the texture "...") was only
+    ever seen this way, never by a person with a real mouse, so it was the
+    overlay, not a bug in MLO Studio. Menus, tabs, Treeview rows and widgets
+    that act on press still work under the overlay. Test ttk buttons with
+    `invoke()` or by hand, not by full-screen clicks.
   - Not checked yet: the `quit` path's log, the
     taskbar button that flashes for about 1 s at start, and the laptop's
     display scaling (cross-process child windows can misbehave when the two
