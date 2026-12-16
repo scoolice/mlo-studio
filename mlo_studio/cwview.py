@@ -12,7 +12,7 @@ import os
 import subprocess
 import tempfile
 
-from . import cwconvert, walls
+from . import buildings, cwconvert, gamefiles, walls
 from .model import Project
 from .xmlgen import build_ytyp, build_ymap, mlo_entities, ymap_name, ytyp_name
 
@@ -76,6 +76,22 @@ def write_xml(p: Project, out_dir: str | None = None) -> tuple[list[str], list[f
             fh.write(text)
         files.append(path)
     return files, list(frame(p))
+
+
+def building_xml(snapshot: Project, codewalker: str) -> tuple[list[str], str]:
+    """The cut copies of the game's buildings (buildings.py) for the 3D view,
+    next to the interior's XML: (XML paths, a problem to show or ""). Only
+    models: CodeWalker shows the game's collision anyway. Slow the first time
+    (it reads the game's files): call it off the UI thread, with a copy of
+    the project."""
+    if not snapshot.buildings:
+        return [], ""
+    try:
+        paths, _notes = buildings.write_xml(snapshot, os.path.join(view_folder(), "xml"),
+                                            codewalker, collisions=False)
+    except gamefiles.GameFileError as ex:
+        return [], str(ex)
+    return paths, ""
 
 
 def convert(xml_files: list[str], codewalker: str) -> list[str]:
@@ -289,6 +305,36 @@ def read_pick(path: str | None = None) -> tuple[float, float, float] | None:
     except (OSError, ValueError):
         return None
     return tuple(nums[:3]) if len(nums) >= 3 else None
+
+
+def building_file() -> str:
+    return os.path.join(view_folder(), "building.txt")
+
+
+def start_pick_building(path: str | None = None) -> bool:
+    """Asks the add-on to describe the next map building the user selects
+    in the 3D view (see read_pick_building). False if it isn't running."""
+    path = path or building_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    return send(["pickbuilding", path])
+
+
+def cancel_pick_building() -> bool:
+    return send(["pickbuilding"])
+
+
+def read_pick_building(path: str | None = None) -> str | None:
+    """The add-on's description (buildings.parse_pick reads it), once written."""
+    path = path or building_file()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        os.remove(path)
+    except OSError:
+        return None
+    return text
 
 
 def quit_codewalker() -> bool:

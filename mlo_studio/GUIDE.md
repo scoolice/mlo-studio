@@ -243,6 +243,29 @@ covers before it repeats. The 3D view must be running the first time.
 Your interior only names the game's texture, so nothing of the game's is
 copied into your files. "Use MLO Studio plaster" puts the plaster back.
 
+### Cutting a door into the game's building
+
+Often the interior sits inside one of the game's own buildings, and you
+want a way in. MLO Studio can cut doorways and windows into it:
+
+1. Start the 3D view and look at the building from outside.
+2. Tools > "Add the game's building (select it in the 3D view)", then
+   right-click the building's wall. Trees, signs or your own rooms in the
+   way don't matter: MLO Studio takes the building behind them. It appears
+   in tan in the views, under "Game buildings" in the Outline. It can't be
+   moved. The first time, reading its files from your game takes a few
+   seconds.
+3. Draw an opening (O) on its wall, as for your own walls, and give it a
+   Depth deep enough to go right through the building's wall (try 1.2 m).
+   The 3D view shows the hole.
+4. Build the resource. It includes copies of the building's model and
+   collision with the hole cut, under the game's own file names, so they
+   replace the game's. Only files with a hole in them are included.
+
+The game's props (fences, bins, plants) are never cut: they're used all
+over the map. Seen from far away the game shows a simpler model of the
+building, which keeps its wall.
+
 ## Step 6 - Build the resource
 
 Click Build resource (Ctrl+B) and pick a folder. You get:

@@ -129,7 +129,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 211 tests
+python -m unittest discover -s tests -v        # 234 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -267,8 +267,12 @@ Built and working:
     room's box sits on its walls, so it was hidden. While a room or portal is
     selected the add-on switches CodeWalker to its "Mlo Instance" mode
     (draws through walls) and puts the user's mode back after.
-  - Not checked yet: keyboard focus going back from the 3D pane to the 2D
-    views (canvases call `focus_force` on click), the `quit` path's log, the
+  - **Known bug (seen Dec 15):** after using the 3D pane, the Delete key
+    goes to CodeWalker, and the next click on a button in the side panel
+    (Delete, the texture "...", Build resource) often does nothing. The menus
+    work (Edit > Delete). Canvases take the focus back with `focus_force` on
+    click; the side panel and toolbar don't. Not fixed.
+  - Not checked yet: the `quit` path's log, the
     taskbar button that flashes for about 1 s at start, and the laptop's
     display scaling (cross-process child windows can misbehave when the two
     processes' DPI awareness differs).
@@ -447,6 +451,8 @@ Built and working:
       loaded." (`cwview.py`) after it has loaded.
   - Not done: any test in game.
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
+  - `findnear.ps1` lists the plain map models (entities in placement ymaps)
+    near a position: what already stands where you want to build;
   - `findmlo.ps1` finds which `.ytyp` defines an interior and which placement
     ymaps put interiors near a position;
   - `exportxml.ps1` is the same as RPF Explorer's Export XML (`.ytyp`,
@@ -493,9 +499,9 @@ Built and working:
      of a room's walls, its whole floor or its whole ceiling.
    - **Rooms that aren't rectangles, e.g. 45-degree corners:** shaped rooms
      with mitred angled walls already exist (see "Shaped rooms"), but you
-     start from a rectangle and drag corners. The owner wants this to be
-     easy; likely a click-the-corners drawing tool and snapping corners to
-     45-degree angles. Ask what's missing before building.
+     start from a rectangle and drag corners. On Dec 15 the owner decided
+     that's **fine for now**; later maybe a click-the-corners drawing tool
+     and 45-degree snapping.
    The **prop browser** (search the game's props, click to drop, snap to
    floor/wall) is a good idea the owner wants **later**.
    - ~~Locking and undo~~: done Dec 3. **Undo** (`history.History`):
@@ -534,6 +540,89 @@ Built and working:
 Not tested **in game** yet: everything. That includes whether a same-named
 `.ytyp` streamed by a resource overrides Rockstar's. A test resource can be
 built into `build/`.
+
+## Editing the game's building around an interior (asked Dec 15)
+
+The owner wants MLO Studio to edit the existing map model the interior sits
+in: **cut doorways/windows** in it, **retexture** parts of it, and
+**move/reshape** its parts. Start with the DinerBase spot. Planned in four
+steps; the owner said "start steps 1 and 2" on Dec 15:
+
+1. **Bring the building in** (built Dec 15, checked in the app on the
+   diner). Tools > "Add the game's building (select it in the 3D view)" sends
+   the add-on's `pickbuilding` command; the user right-clicks the building.
+   - The add-on turns on CodeWalker's mouse select (Entity mode) itself.
+   - CodeWalker selects the first box the pointer meets: on the diner that
+     was a weed, a ficus, a roof electrical box, a road, or the interior's
+     own room. So `BuildingAround` ignores what was selected and takes the
+     **smallest building-sized (100 m³+) full-detail map model the pointer's
+     ray goes through**, then `Host` steps up from a part (lit windows) to
+     the model it sits on. Not the biggest: roads' boxes hold everything.
+     Props are never buildings or parts: their `.ydr` is under
+     `levels\gta5\props\`, and a cut copy would replace that prop all over
+     the map (`buildings.shared` refuses them in MLO Studio too).
+   - `buildings.parse_pick` makes a `Building` (saved in the project:
+     `GameModel`s, the main one first, and the collision files). On the
+     diner: `id2_19_diner`, `id2_19_emissive_01`, `id2_19_diner_decal`, and
+     `id2_19_0.ybn` with its `hi@` and `ma@` copies.
+   - `gamefiles.export` reads the files from the user's own game (via
+     CodeWalker.Core, `tools/cwenv.ps1`'s way) into
+     `%LOCALAPPDATA%\MLO Studio\game\<file>_<hash>\` as XML, about 8 s the
+     first time. Nothing of the game's goes into the project or this repo.
+   - The views draw it: wall lines from its upright triangles
+     (`buildings.wall_lines`) and a dashed box, in tan; it selects with a
+     click (top view) and can't move. Delete removes it from the project.
+2. **Cut doorways and windows** (built Dec 15, checked in the 3D view and a
+   built resource, **not in game**). Any opening whose box reaches a model of
+   the building cuts it, so draw it on the building's wall and give it a
+   Depth that goes through (1.2 m on the diner, where the room's edge is
+   inside the diner's wall).
+   - `cut_model_xml`: triangles minus the box (split by its 6 side planes,
+     outside pieces kept, new corners blended). Parts it misses keep their
+     XML text exactly.
+   - `cut_collision_xml`: the same for collision triangles, per part
+     (`GeometryCenter`), with corner colours. **Boxes** the opening reaches
+     become their 12 triangles first (`box_triangles`: the game stores 4
+     corners, no two on an edge; each missing one is half their sum minus
+     the stored one opposite). Checked on 285 of the diner block's boxes.
+     The diner's walking collision has a thin box slab along the wall: kept
+     as a box, you couldn't walk through. Capsules and spheres are still
+     only warned about.
+   - The build (`packager`) and the 3D view (`cwview.building_xml`, models
+     only) write cut copies **under the game's file names**, and only the
+     files that changed. Result on the diner: `id2_19_diner.ydr`,
+     `id2_19_diner_decal.ydr`, `id2_19_0.ybn`, `hi@id2_19_0.ybn`; nothing of
+     either collision left in the doorway; CodeWalker converted them all.
+   - The 3D view shows the project's `id2_19_diner.ydr` in place of the
+     game's (checked: you see into the interior through the hole).
+   - Not handled: the far-away LOD models (`id2_19.ymap`) aren't cut; a
+     part with a moved `CompositeTransform` isn't cut.
+   - An opening deeper than the room's wall gets MLO Studio's frame, which
+     then sticks out past the game's wall (visible on the diner). Maybe skip
+     the frame where an opening is on a game building: ask the owner.
+3. **Retexture** parts of it: not started.
+4. **Move/reshape** its parts: not started.
+
+Still to check **in game**: that a resource's same-named `id2_19_diner.ydr`
+and `id2_19_0.ybn` replace the game's, and that you can walk through.
+
+Facts found Dec 15 (`tools/findnear.ps1 -X 794.127 -Y -742.441 -Z 28.947`):
+
+- The building is Casey's Diner in La Mesa: `id2_19_diner` (HD,
+  lodDist 63), placed by `id2_19_strm_0.ymap` with `id2_19_emissive_01` (lit
+  windows/signs) and `id2_19_diner_decal` (grime layer) at the same spot.
+  Its far-away LOD models are in `id2_19.ymap`. Each placement ymap also has
+  `hei_` (mpheist) and patchday1ng/2ng copies (same question as the 24/7:
+  which one FiveM loads).
+- Files: `x64j.rpf\levels\gta5\_citye\indust_02\id2_19.rpf\`
+  `id2_19_diner.ydr` (650 KB; one drawable, High detail only, about
+  18 x 38 x 10 m; vertex layout Position/Normal/Colour0/TexCoord0; shaders
+  normal_spec, spec, default, emissivenight_alpha...; 15 embedded
+  textures) and `id2_19_diner+hidr.ytd`. Its collision is in
+  `id2_19_0.ybn`, **shared by the whole id2_19 block**, so a cut there must
+  leave the rest of the file exactly as it was.
+- Export it with `tools/exportxml.ps1` into the private saves repo or a
+  temp folder, never into this repo.
 
 ## The 24/7 the owner is working on (facts found Dec 3–4)
 
@@ -611,6 +700,8 @@ mlo_studio/
   cwview.py                 View in CodeWalker: build, convert, send to the add-on; 3D-pane start/embed/quit; texture lists and previews
   texpicker.py              the texture picker window
   setup_check.py            launch requirements check; installs CodeWalker from its zip
+  gamefiles.py              export the game's own files as XML into a cache (via CodeWalker.Core)
+  buildings.py              the game's building around the interior: pick, transforms, cutting openings into its .ydr/.ybn XML
   packager.py               build_resource (FiveM resource folder)
   validate.py               validate_project, scan_resource
   canvas.py                 PlanCanvas (top view)
@@ -624,7 +715,7 @@ codewalker_addon/           C# net48 add-on that drives the user's CodeWalker:
                             Program.cs (start), Bridge.cs (pipe commands), Embed.cs (into MLO Studio),
                             FullSpeed.cs (render while not the active window)
 tools/                      PowerShell + Python helpers for game files (cwenv.ps1 is shared)
-tests/                      test_core, test_cwbridge, test_cwconvert, test_cwview, test_lossless, test_history, test_setup_check, test_ui, test_walls
+tests/                      test_buildings, test_core, test_cwbridge, test_cwconvert, test_cwview, test_lossless, test_history, test_setup_check, test_ui, test_walls
 ```
 
 ## Conventions and gotchas

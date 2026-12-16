@@ -114,11 +114,17 @@ class Gta(Base):
             self.assertEqual(S.find_gta(), (None, False))  # no CodeWalker folder to ask
 
     def test_codewalker_never_opened(self):
+        # No user.config at all: CodeWalker uses its default folder, which
+        # counts if the game really is there.
         gta = self.make_gta()
         cw = os.path.join(self.dir, "cw")
         os.makedirs(cw)
         with open(os.path.join(cw, "CodeWalker.exe.config"), "w", encoding="utf-8") as fh:
             fh.write(USER_CONFIG.format(gta))
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.dir, "GTA5_DIR": ""}):
+            self.assertEqual(S.find_gta(cw), (os.path.normpath(gta), True))
+        with open(os.path.join(cw, "CodeWalker.exe.config"), "w", encoding="utf-8") as fh:
+            fh.write(USER_CONFIG.format(os.path.join(self.dir, "nowhere")))
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.dir, "GTA5_DIR": ""}):
             self.assertEqual(S.find_gta(cw), (None, False))
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from . import cwconvert, walls
+from . import buildings, cwconvert, gamefiles, walls
 from .model import Project
 from .xmlgen import build_ytyp, build_ymap, writes_ymap, ymap_name, ytyp_name
 
@@ -67,6 +67,14 @@ Import the original's placement file (File > Import placement from
 CodeWalker) and build again.
 """
 
+BUILDINGS_NOTE = """
+Openings were cut into the game's own building. These files have the game's
+own names, so they replace the game's copies wherever this resource runs:
+{files}
+Only the parts the openings reach were changed. From far away the game shows
+a simpler copy of the building (its LOD model), which isn't cut.
+"""
+
 NEXT_STEPS ="""NEXT STEPS - turning this into a working interior
 ===================================================
 
@@ -119,6 +127,22 @@ def build_resource(p: Project, out_dir: str,
         outputs += [(os.path.basename(x)[:-4], None) for x in made]
         log.append(f"made {len(made)} file(s) for the walls: "
                    + ", ".join(os.path.basename(x)[:-4] for x in made))
+    cut_files = []
+    if p.buildings and codewalker:
+        try:
+            cut_files, notes = buildings.write_xml(p, xml_dir, codewalker)
+        except gamefiles.GameFileError as ex:
+            log.append(f"WARNING: the buildings weren't cut: {ex}")
+        else:
+            log += notes
+            if cut_files:
+                xml_paths += cut_files
+                outputs += [(os.path.basename(x)[:-4], None) for x in cut_files]
+                log.append(f"cut openings into {len(cut_files)} of the game's file(s): "
+                           + ", ".join(os.path.basename(x)[:-4] for x in cut_files))
+    elif p.buildings:
+        log.append("WARNING: the buildings weren't cut: that needs CodeWalker to read the "
+                   "game's files (Tools > Set CodeWalker folder...).")
     if p.is_copy and not p.placement_raw:
         log.append("WARNING: no placement .ymap written, so the copy isn't placed anywhere. "
                    "Import the original's placement (File menu) and build again.")
@@ -172,6 +196,9 @@ def build_resource(p: Project, out_dir: str,
                                            ytyp=ytyp_name(p), placement=placement)
     elif p.imported and not writes_ymap(p):
         convert += "\n" + IMPORTED_NOTE
+    if cut_files:
+        convert += "\n" + BUILDINGS_NOTE.format(files="\n".join(
+            f"    stream/{os.path.basename(x)[:-4]}" for x in cut_files))
     with open(os.path.join(root, "NEXT_STEPS.txt"), "w", encoding="utf-8") as fh:
         fh.write(NEXT_STEPS.format(convert=convert, name=p.name, res=p.resource_name))
     return root, log

@@ -4,8 +4,8 @@ from __future__ import annotations
 import math
 import tkinter as tk
 
-from . import walls
-from .model import Room, Portal, Opening, Entity, LIMBO, polygon_problem
+from . import buildings, walls
+from .model import Building, Room, Portal, Opening, Entity, LIMBO, polygon_problem
 
 ROOM_COLORS = ["#4b7bec", "#20bf6b", "#a55eea", "#fd9644", "#2bcbba",
                "#eb3b5a", "#f7b731", "#778ca3"]
@@ -19,6 +19,7 @@ PORTAL_INT = "#54a0ff"
 WALL_FILL = "#8a8f98"   # walls MLO Studio makes
 WALL_EDGE = "#c8ccd4"
 OPENING = "#c56cf0"     # holes in those walls (doorways, windows)
+BUILDING = "#b39b74"    # the game's buildings (their walls, from above)
 
 
 class PlanCanvas(tk.Canvas):
@@ -229,6 +230,19 @@ class PlanCanvas(tk.Canvas):
         sel = self.app.selection
         vis = set(id(r) for r in self.visible_rooms())
 
+        for b in p.buildings:  # the game's, under everything of the interior
+            col = SEL if b is sel else BUILDING
+            outline = [self.w2s(x, y) for x, y in self._building_outline(b)]
+            self.create_polygon(*[v for pt in outline for v in pt], fill="", outline=col,
+                                dash=(4, 4), width=2 if b is sel else 1)
+            for (x1, y1), (x2, y2) in buildings.wall_lines(p, b) or []:
+                self.create_line(*self.w2s(x1, y1), *self.w2s(x2, y2), fill=col,
+                                 width=2 if b is sel else 1)
+            if outline:
+                top = min(outline, key=lambda pt: (pt[1], pt[0]))
+                self.create_text(top[0] + 4, top[1] - 4, text=b.name, fill=col, anchor="sw",
+                                 font=("Segoe UI", 9, "bold"))
+
         for i, r in enumerate(p.rooms):
             if id(r) not in vis:
                 continue
@@ -428,7 +442,14 @@ class PlanCanvas(tk.Canvas):
         rooms = [r for r in self.visible_rooms() if r.contains_xy(wx, wy)]
         if rooms:
             return min(rooms, key=lambda r: r.width * r.depth)
+        for b in reversed(p.buildings):  # last: they're big and behind everything
+            if _in_hull(wx, wy, self._building_outline(b)):
+                return b
         return None
+
+    def _building_outline(self, b):
+        """The main model's box, seen from above (MLO-local)."""
+        return _hull([(x, y) for x, y, _ in buildings.model_local_corners(self.project, b.models[0])])
 
     def _line_hits(self, wx, wy, tol):
         """Portals and openings near a point, nearest first. A portal usually
@@ -523,6 +544,9 @@ class PlanCanvas(tk.Canvas):
             d["active"] = True
         if kind in ("newroom", "newportal", "newopening"):
             d["cur"] = self.snap_point(wx, wy)
+        elif kind == "move" and isinstance(d["obj"], Building):
+            self.app.set_status("That's the game's building: it can't be moved.")
+            return
         elif kind == "move" and d.get("locked"):
             self.app.set_status("It's locked: untick Locked in its properties to move it.")
             return
@@ -697,6 +721,8 @@ def _blend(fg: str, bg: str, a: float) -> str:
 
 
 def _coords(obj):
+    if isinstance(obj, Building):
+        return ()
     if isinstance(obj, Entity):
         return (obj.x, obj.y)
     return (obj.x1, obj.y1, obj.x2, obj.y2)
@@ -717,6 +743,14 @@ def _in_quad(px, py, corners) -> bool:
     for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
         sides.append((bx - ax) * (py - ay) - (by - ay) * (px - ax) >= 0)
     return all(sides) or not any(sides)
+
+
+def _in_hull(px, py, hull) -> bool:
+    """Inside a convex polygon (counter-clockwise, e.g. from _hull)?"""
+    if len(hull) < 3:
+        return False
+    return all((bx - ax) * (py - ay) - (by - ay) * (px - ax) >= 0
+               for (ax, ay), (bx, by) in zip(hull, hull[1:] + hull[:1]))
 
 
 def _hull(pts):

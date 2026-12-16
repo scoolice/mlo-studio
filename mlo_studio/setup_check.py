@@ -102,14 +102,13 @@ def codewalker_gta_folder(local_appdata: str | None = None,
     """The GTA V folder CodeWalker was set up with (its newest user.config).
     .NET leaves a setting out of user.config while it has its default value,
     so a game in CodeWalker's default folder (Steam's) is only in
-    CodeWalker.exe.config."""
+    CodeWalker.exe.config. There may be no user.config at all then (seen on
+    the laptop: CodeWalker only ever started by the add-on)."""
     base = local_appdata or os.environ.get("LOCALAPPDATA", "")
     configs = glob.glob(os.path.join(base, "dexyfex_software", "CodeWalker.exe_*", "*",
                                      "user.config"))
-    if not configs:
-        return ""  # CodeWalker hasn't been opened yet
-    newest = max(configs, key=os.path.getmtime)
-    return _gta_setting(newest) or (
+    found = _gta_setting(max(configs, key=os.path.getmtime)) if configs else ""
+    return found or (
         _gta_setting(os.path.join(codewalker, "CodeWalker.exe.config")) if codewalker else "")
 
 

@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 import tkinter as tk
 
-from . import walls
-from .canvas import (AXIS, BG, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL_EXT, PORTAL_INT,
+from . import buildings, walls
+from .canvas import (AXIS, BG, BUILDING, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL_EXT, PORTAL_INT,
                      ROOM_COLORS, SEL, WALL_EDGE, WALL_FILL, _blend)
 from .model import Entity, Opening, Portal, Room
 
@@ -116,6 +116,16 @@ class ElevationCanvas(tk.Canvas):
         sel = self.app.selection
         rooms = self._rooms()
         colour = {r.id: ROOM_COLORS[i % len(ROOM_COLORS)] for i, r in enumerate(p.rooms)}
+
+        for bld in p.buildings:  # the game's, behind everything: each model's box
+            for m in bld.models[:1]:
+                pts = buildings.model_local_corners(p, m)
+                hs = [self.h(x, y) for x, y, _ in pts]
+                zs = [z for _, _, z in pts]
+                a, b = self.v2s(min(hs), max(zs)), self.v2s(max(hs), min(zs))
+                self.create_rectangle(*a, *b, outline=SEL if bld is sel else BUILDING, dash=(4, 4))
+                self.create_text(a[0] + 4, a[1] - 3, text=bld.name, anchor="sw",
+                                 fill=SEL if bld is sel else BUILDING, font=("Segoe UI", 8))
 
         # Rooms overlap a lot from the side: all fills first, then outlines.
         boxes = []

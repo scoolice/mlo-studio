@@ -10,13 +10,13 @@ import tkinter as tk
 import webbrowser
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
-from .model import (Project, Room, Portal, Opening, Entity, EntitySet, LIMBO, UNLISTED,
+from .model import (Building, Project, Room, Portal, Opening, Entity, EntitySet, LIMBO, UNLISTED,
                     example_project)
 from .canvas import PlanCanvas
 from .elevation import ElevationCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
-from . import cwconvert, cwview, meshgen, setup_check, texpicker, walls
+from . import buildings, cwconvert, cwview, gamefiles, meshgen, setup_check, texpicker, walls
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO, NAME_RE
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
 from .history import History
@@ -42,7 +42,12 @@ HELP_TEXT = {
                "doorway, or a window (raise its Bottom Z). Size it to fit your door, then "
                "add a portal over it so the game draws the other side. Deeper than the "
                "wall, it gets a frame that sticks out both sides (e.g. for a garage "
-               "door's roller).",
+               "door's roller). On one of the game's buildings, it cuts a hole through "
+               "everything inside its box: make it deep enough to go through the wall.",
+    "building": "One of the game's own buildings, around your interior. Openings drawn "
+                "on its walls cut doorways and windows through it and its collision. "
+                "The build then includes cut copies of its files, with the game's names, "
+                "so they replace the game's. It can't be moved.",
     "entity": "Entities are the models placed inside the interior: your shell "
               "(walls/floor) and props. The archetype is the model name (file name "
               "without .ydr). Entities in an entity set can be toggled by scripts.",
@@ -102,6 +107,8 @@ class PropsPanel(ttk.Frame):
                 ("Start X", "x1", "float", None), ("Start Y", "y1", "float", None),
                 ("End X", "x2", "float", None), ("End Y", "y2", "float", None),
             ]
+        if isinstance(obj, Building):
+            return "Game building", "building", [("Name", "name", "str", None)]
         if isinstance(obj, Entity):
             sets = [("(none - always shown)", "")] + [(s.name, s.name) for s in p.entity_sets]
             rooms = ([("(auto - by position)", "auto"), (p.room_label(LIMBO), LIMBO)]
@@ -181,6 +188,17 @@ class PropsPanel(ttk.Frame):
                            command=lambda: self.app.unshape_room(obj)).grid(
                     row=row + 1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
                 row += 1
+            row += 1
+        if isinstance(obj, Building):
+            lines = ["Models (cut where openings reach them):"]
+            lines += [f"  {m.archetype}" for m in buildings.cut_models(obj)]
+            lines += ["Collision files:"] + [f"  {buildings.file_name(c)}" for c in obj.collisions]
+            if not obj.collisions:
+                lines.append("  (none found: you'd still bump into the wall)")
+            cut = len(buildings.cut_boxes(self.app.project, obj))
+            lines.append(f"Openings reaching it: {cut}")
+            ttk.Label(self, text="\n".join(lines), foreground="#666", justify="left").grid(
+                row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
             row += 1
         if isinstance(obj, Opening):
             ttk.Button(self, text="Add a portal over this opening",
@@ -461,6 +479,7 @@ class App(tk.Tk):
         self._issue_objs = {}
         self.settings = cwconvert.load_settings()
         self._pick_id = None  # set while waiting for a click in the 3D view
+        self._building_id = None  # set while waiting for a building selected in the 3D view
 
         self._build_menu()
         self._build_layout()
@@ -558,6 +577,8 @@ class App(tk.Tk):
         tm = tk.Menu(m, tearoff=0)
         tm.add_command(label="View in CodeWalker", accelerator="F5", command=self.view_in_codewalker)
         tm.add_command(label="Pick position in the 3D view", command=self.pick_position)
+        tm.add_command(label="Add the game's building (select it in the 3D view)",
+                       command=self.pick_building)
         tm.add_separator()
         tm.add_command(label="Check resource folder...", command=self.scan_folder)
         tm.add_separator()
@@ -762,7 +783,8 @@ class App(tk.Tk):
         self.project = project
         self.selection = None
         if sel_id is not None:
-            for obj in project.rooms + project.portals + project.openings + project.entities:
+            for obj in (project.rooms + project.portals + project.openings + project.entities
+                        + project.buildings):
                 if obj.id == sel_id:
                     self.selection = obj
         self.props.obj = "unset"
@@ -814,7 +836,8 @@ class App(tk.Tk):
                   ("Openings", p.openings, lambda o: f"{o.width:.2f} x {o.height:.2f} m, "
                                                      f"{o.depth:.2f} m deep"),
                   ("Entities", p.entities,
-                   lambda e: e.archetype + (f"   [{e.entity_set}]" if e.entity_set else ""))]
+                   lambda e: e.archetype + (f"   [{e.entity_set}]" if e.entity_set else "")),
+                  ("Game buildings", p.buildings, lambda b: b.name)]
         for title, items, fmt in groups:
             g = t.insert("", "end", text=f"{title} ({len(items)})", open=True)
             for i, obj in enumerate(items, 1):
@@ -822,7 +845,7 @@ class App(tk.Tk):
                     text = f"P{i}: {p.room_label(obj.room_from)} ↔ {p.room_label(obj.room_to)}"
                 else:
                     text = fmt(obj)
-                if obj.locked:
+                if obj.locked and not isinstance(obj, Building):
                     text = "[locked]  " + text
                 iid = t.insert(g, "end", text=text)
                 self._outline_objs[iid] = obj
@@ -1264,6 +1287,7 @@ class App(tk.Tk):
         try:
             xml_files, frame = cwview.write_xml(self.project)
             imported = self.project.imported  # read here: the worker mustn't touch the project
+            snapshot = Project.from_dict(self.project.to_dict()) if self.project.buildings else None
             assets = cwview.asset_files(self.project)
         except cwview.ViewError as ex:
             tell(str(ex))
@@ -1286,8 +1310,10 @@ class App(tk.Tk):
 
         def work():
             try:
-                result.append((cwview.show(xml_files, frame, cw, assets, embed,
-                                           own_room_boxes=not imported), None))
+                cut, problem = cwview.building_xml(snapshot, cw) if snapshot else ([], "")
+                msg = cwview.show(cut + xml_files, frame, cw, assets, embed,
+                                  own_room_boxes=not imported)
+                result.append((msg + (f" The building wasn't cut: {problem}" if problem else ""), None))
             except cwview.ViewError as ex:
                 result.append((None, str(ex)))
             except Exception as ex:  # noqa: BLE001 - shown to the user, not swallowed
@@ -1645,6 +1671,85 @@ class App(tk.Tk):
             self.canvas.fit_view()
         self.set_status(f"Interior moved to {p.pos_x:.2f}, {p.pos_y:.2f}, {p.pos_z:.2f}. "
                         "Set its heading in the project settings to turn it.")
+
+    def pick_building(self):
+        """Adds the game's building the user selects in CodeWalker's 3D view,
+        so openings can cut doorways into it (buildings.py)."""
+        if self._building_id is not None:  # again cancels
+            self.after_cancel(self._building_id)
+            self._building_id = None
+            cwview.cancel_pick_building()
+            self.set_status("Stopped waiting for a building in the 3D view.")
+            return
+        if not cwview.start_pick_building():
+            messagebox.showinfo(APP_NAME, "The 3D view isn't running.\n\nUse View > Four views, "
+                                "or View > Restart the 3D view, wait for CodeWalker to load, "
+                                "and try again.")
+            return
+        self.set_status("Right-click the building in the 3D view to select it. "
+                        "Use the same menu item again to cancel.")
+        self._building_poll(time.monotonic() + self.PICK_TIMEOUT)
+
+    def _building_poll(self, deadline):
+        text = cwview.read_pick_building()
+        if text is None:
+            if time.monotonic() < deadline:
+                self._building_id = self.after(200, lambda: self._building_poll(deadline))
+            else:
+                self._building_id = None
+                cwview.cancel_pick_building()
+                self.set_status("Stopped waiting for a building in the 3D view.")
+            return
+        self._building_id = None
+        try:
+            b = buildings.parse_pick(text)
+        except buildings.PickError as ex:
+            messagebox.showinfo(APP_NAME, str(ex))
+            return
+        p = self.project
+        if any(x.models[0].ydr.lower() == b.models[0].ydr.lower() and x.models[0].pos == b.models[0].pos
+               for x in p.buildings):
+            self.set_status(f"{b.name} is already in this project.")
+            return
+        p.buildings.append(b)
+        self.select(b)
+        self.changed()
+        parts = len(b.models) - 1
+        self.set_status(f"Added {b.name}" + (f" and {parts} model(s) on it" if parts else "")
+                        + f", with {len(b.collisions)} collision file(s). Reading its model...")
+        self._read_building(b)
+
+    def _read_building(self, b):
+        """Reads the building's files from the game (slow the first time), so
+        the views can draw its walls."""
+        cw = setup_check.find_codewalker(self.settings)
+        if not cw:
+            return
+        paths = buildings.game_paths(b)
+        result = []
+
+        def work():
+            try:
+                gamefiles.export(paths, cw)
+                result.append("")
+            except gamefiles.GameFileError as ex:
+                result.append(str(ex))
+            except Exception as ex:  # noqa: BLE001 - shown to the user
+                result.append(f"Something went wrong: {ex}")
+
+        def poll():
+            if not result:
+                self.after(300, poll)
+                return
+            if result[0]:
+                self.set_status(f"Couldn't read {b.name}: {result[0]}")
+            else:
+                self.set_status(f"{b.name} is ready. Draw an opening (O) on its wall to cut a "
+                                "doorway or window; give it enough depth to go through the wall.")
+                self.redraw_views()
+
+        threading.Thread(target=work, daemon=True).start()
+        poll()
 
     def copy_position(self):
         p = self.project

@@ -40,13 +40,13 @@ function Resolve-Gta([string]$Given, [string]$CodeWalker) {
   $root = Join-Path $env:LOCALAPPDATA 'dexyfex_software'
   $cfg = Get-ChildItem $root -Recurse -Filter user.config -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -like '*CodeWalker.exe_*' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-  if ($cfg) {
-    $gta = Get-GtaSetting $cfg.FullName
-    # .NET leaves a setting out of user.config while it has its default value, so a
-    # game in CodeWalker's default folder (Steam's) is only in CodeWalker.exe.config.
-    if (-not $gta -and $CodeWalker) { $gta = Get-GtaSetting (Join-Path $CodeWalker 'CodeWalker.exe.config') }
-    if ($gta -and (Test-Path $gta)) { return $gta }
-  }
+  $gta = ''
+  if ($cfg) { $gta = Get-GtaSetting $cfg.FullName }
+  # .NET leaves a setting out of user.config while it has its default value, so a
+  # game in CodeWalker's default folder (Steam's) is only in CodeWalker.exe.config.
+  # There may be no user.config at all then.
+  if (-not $gta -and $CodeWalker) { $gta = Get-GtaSetting (Join-Path $CodeWalker 'CodeWalker.exe.config') }
+  if ($gta -and (Test-Path $gta)) { return $gta }
   throw "GTA V folder not found. Set GTA5_DIR, pass -Gta, or open CodeWalker once and pick the game folder."
 }
 

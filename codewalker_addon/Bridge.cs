@@ -49,6 +49,24 @@
 //       `folder`, then index.txt there, a line per texture: "name <tab>
 //       width <tab> height <tab> preview file". index.txt comes last, so
 //       once it's there the previews are done.
+//   pickbuilding <tab> file
+//       Wait for the user to right-click a building of the game's map (this
+//       turns on CodeWalker's mouse select, in Entity mode). Whatever is
+//       selected, the building is the smallest building-sized map model the
+//       pointer's ray goes through (BuildingAround), so a tree, a prop or a
+//       room of the interior in the way doesn't matter. Then write it to
+//       `file`, a line each (fields tab-separated):
+//         model, archetype, model file, placement file, position x y z,
+//           orientation x y z w, scale x y z, box min x y z, box max x y z
+//         the same as "part" for each model on it (e.g. its lit windows or
+//           grime layer: entities of the same placement file inside its box;
+//           never props, which the game uses all over the map)
+//         collision, file (each collision file next to its model that
+//           overlaps it)
+//       Files are paths in the game's archives; positions, orientations and
+//       boxes in world space, except the boxes (the model's own). Instead,
+//       "unsupported <tab> reason" for something MLO Studio can't edit.
+//       Without a file, stop waiting.
 //   quit
 //       Close CodeWalker without asking to save what MLO Studio loaded.
 //
@@ -114,6 +132,8 @@ namespace MloStudio.CodeWalker
         System.Drawing.Point pickDown;
         SharpDX.Ray? pickRay;  // the clicked ray, while its collision is still loading
         DateTime pickClicked;
+        string buildingReply;  // where to write the next selected building (pickbuilding)
+        CW.GameFiles.YmapEntityDef buildingKnown;  // the selection when it started
 
         public Bridge(CW.WorldForm wf)
         {
@@ -165,6 +185,7 @@ namespace MloStudio.CodeWalker
             FitToolsPanel();
             PickTick();
             ReportSelection();
+            ReportBuilding();
             ApplyRoomBoxes();  // CodeWalker may work its boxes out again later
             while (queue.TryDequeue(out var c)) waiting.Add(c);
             var cache = wf.GameFileCache;
@@ -275,6 +296,13 @@ namespace MloStudio.CodeWalker
                     pickRay = null;
                     wf.ShowSubtitle(pickReply != null
                         ? "Click the spot for your interior (on the ground or a building)." : "", 30f);
+                    break;
+                case "pickbuilding":
+                    buildingReply = f.Length > 1 && f[1].Length > 0 ? f[1] : null;
+                    buildingKnown = wf.CurrentMapSelection.EntityDef;
+                    if (buildingReply != null) EntityMouseSelect();
+                    wf.ShowSubtitle(buildingReply != null
+                        ? "Select the building for MLO Studio: right-click it." : "", 30f);
                     break;
                 case "ytds":
                     WriteYtds(f[1]);
@@ -418,6 +446,171 @@ namespace MloStudio.CodeWalker
             {
                 Program.Log("watch: " + ex.Message);
             }
+        }
+
+        // pickbuilding: once the user selects a plain map model (not an
+        // interior or anything in one), describes it for MLO Studio.
+        void ReportBuilding()
+        {
+            if (buildingReply == null) return;
+            var e = wf.CurrentMapSelection.EntityDef;
+            if (e == null || e == buildingKnown) return;
+            buildingKnown = e;
+            e = BuildingAround(e);
+            if (e == null) return;  // not a building: keep waiting
+            var reply = buildingReply;
+            buildingReply = null;
+            string text;
+            try { text = DescribeBuilding(e); }
+            catch (Exception ex)
+            {
+                Program.Log("pickbuilding: " + ex);
+                text = "unsupported\tCodeWalker couldn't read it: " + ex.Message;
+            }
+            try
+            {
+                WriteWhole(reply, text);
+                wf.ShowSubtitle(text.StartsWith("unsupported") ? text.Split('\t')[1]
+                                : "Sent to MLO Studio: " + e.Archetype.Name, 8f);
+            }
+            catch (Exception ex) { Program.Log("pickbuilding: " + ex.Message); }
+        }
+
+        // CodeWalker selects whatever box the pointer meets first: often a
+        // tree, a weed or a prop in front of the building, or a room of the
+        // interior inside it. So the building is the smallest building-sized
+        // full-detail map model whose box the pointer's ray goes through.
+        // (Not the biggest: roads' boxes are huge.)
+        const float BuildingSize = 100f;  // m³: bigger than props, smaller than any house
+
+        CW.GameFiles.YmapEntityDef BuildingAround(CW.GameFiles.YmapEntityDef picked)
+        {
+            CW.GameFiles.YmapEntityDef best = null;
+            var cam = WfField(wf, "camera") as CW.World.Camera;
+            var ymaps = (WfField(wf, "Renderer") as CW.Rendering.Renderer)?.VisibleYmaps;
+            if (cam != null)
+            {
+                var ray = new SharpDX.Ray(cam.MouseRay.Position + cam.Position, cam.MouseRay.Direction);
+                foreach (var y in ymaps?.ToArray() ?? new CW.GameFiles.YmapFile[0])
+                    foreach (var o in y?.AllEntities ?? new CW.GameFiles.YmapEntityDef[0])
+                    {
+                        if (o == null || Volume(o) < BuildingSize || (best != null && Volume(o) >= Volume(best)))
+                            continue;
+                        var box = new SharpDX.BoundingBox(o.BBMin, o.BBMax);
+                        if ((box.Contains(ray.Position) != SharpDX.ContainmentType.Disjoint ||
+                             ray.Intersects(ref box)) && IsBuilding(o)) best = o;
+                    }
+            }
+            if (best == null && IsBuilding(picked) && Volume(picked) >= BuildingSize) best = picked;
+            if (best != null)
+            {
+                best = Host(best);
+                if (best != picked)
+                    Program.Log($"pickbuilding: {picked.Archetype?.Name} selected, {best.Archetype.Name} is behind it");
+                return best;
+            }
+            if (!picked.IsMlo && picked.MloParent == null && picked.Archetype != null &&
+                wf.GameFileCache.GetYdrEntry(picked.Archetype.Hash) == null)
+                return picked;  // DescribeBuilding says why it can't be used
+            wf.ShowSubtitle($"{picked.Archetype?.Name} isn't a building: right-click the building's wall " +
+                            "(Tools in MLO Studio cancels).", 30f);
+            return null;
+        }
+
+        // A model on a building (its lit windows, its grime) comes in the same
+        // map file as the building, inside its box: the building is the host.
+        CW.GameFiles.YmapEntityDef Host(CW.GameFiles.YmapEntityDef e)
+        {
+            var grow = new SharpDX.Vector3(1, 1, 1);
+            var host = e;
+            foreach (var o in e.Ymap?.AllEntities ?? new CW.GameFiles.YmapEntityDef[0])
+                if (o != null && Volume(o) > Volume(host) && Volume(o) < 20 * Volume(e) &&
+                    Inside(e, o.BBMin - grow, o.BBMax + grow) && IsBuilding(o)) host = o;
+            return host;
+        }
+
+        // A full-detail map model that is one .ydr (what MLO Studio can cut).
+        bool Usable(CW.GameFiles.YmapEntityDef o)
+        {
+            if (o.IsMlo || o.MloParent != null || o.Archetype == null) return false;
+            var lod = o._CEntityDef.lodLevel;
+            if (lod != CW.GameFiles.rage__eLodType.LODTYPES_DEPTH_HD &&
+                lod != CW.GameFiles.rage__eLodType.LODTYPES_DEPTH_ORPHANHD) return false;
+            return wf.GameFileCache.GetYdrEntry(o.Archetype.Hash) != null;
+        }
+
+        // Props and plants (trees, weeds, bins) are kept under levels\gta5\props;
+        // buildings are in the map's own area folders.
+        bool IsBuilding(CW.GameFiles.YmapEntityDef o) =>
+            Usable(o) && wf.GameFileCache.GetYdrEntry(o.Archetype.Hash).Path.IndexOf(
+                "\\props\\", StringComparison.OrdinalIgnoreCase) < 0;
+
+        static float Volume(CW.GameFiles.YmapEntityDef o)
+        {
+            var d = o.BBMax - o.BBMin;
+            return d.X * d.Y * d.Z;
+        }
+
+        // Right-click selects only with CodeWalker's "mouse select" on, and
+        // picks whole map models only in its Entity selection mode.
+        void EntityMouseSelect()
+        {
+            const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            if (WfField(wf, "MouseSelectCheckBox") is CheckBox cb) cb.Checked = true;
+            else typeof(CW.WorldForm).GetMethod("SetMouseSelect", all)?.Invoke(wf, new object[] { true });
+            if (WfField(wf, "SelectionModeComboBox") is ComboBox mode)
+            {
+                int i = mode.FindStringExact("Entity");
+                if (i >= 0 && mode.SelectedIndex != i) mode.SelectedIndex = i;
+            }
+            else typeof(CW.WorldForm).GetMethod("SetSelectionMode", all)?.Invoke(wf, new object[] { "Entity" });
+        }
+
+        static string Fs(params float[] v) =>
+            string.Join(" ", v.Select(x => x.ToString("R", CultureInfo.InvariantCulture)));
+
+        string ModelLine(string kind, CW.GameFiles.YmapEntityDef e, CW.GameFiles.RpfFileEntry ydr)
+        {
+            var a = e.Archetype;
+            var p = e.Position; var q = e.Orientation; var s = e.Scale;
+            return string.Join("\t", kind, a.Name, ydr.Path, e.Ymap?.RpfFileEntry?.Path ?? "",
+                               Fs(p.X, p.Y, p.Z), Fs(q.X, q.Y, q.Z, q.W), Fs(s.X, s.Y, s.Z),
+                               Fs(a.BBMin.X, a.BBMin.Y, a.BBMin.Z), Fs(a.BBMax.X, a.BBMax.Y, a.BBMax.Z));
+        }
+
+        static bool Inside(CW.GameFiles.YmapEntityDef o, SharpDX.Vector3 min, SharpDX.Vector3 max) =>
+            o.BBMin.X >= min.X && o.BBMin.Y >= min.Y && o.BBMin.Z >= min.Z &&
+            o.BBMax.X <= max.X && o.BBMax.Y <= max.Y && o.BBMax.Z <= max.Z;
+
+        string DescribeBuilding(CW.GameFiles.YmapEntityDef e)
+        {
+            var cache = wf.GameFileCache;
+            var ydr = cache.GetYdrEntry(e.Archetype.Hash);
+            if (ydr == null)
+                return "unsupported\t" + e.Archetype.Name + " isn't a single model (.ydr) file, " +
+                       "so MLO Studio can't cut it yet.";
+            var lines = new System.Collections.Generic.List<string> { ModelLine("model", e, ydr) };
+            var grow = new SharpDX.Vector3(1, 1, 1);
+            foreach (var o in e.Ymap?.AllEntities ?? new CW.GameFiles.YmapEntityDef[0])
+            {
+                // Shared props (fences, bins) are used all over the map: never parts.
+                if (o == null || o == e || !IsBuilding(o)) continue;
+                if (!Inside(o, e.BBMin - grow, e.BBMax + grow)) continue;
+                var oy = cache.GetYdrEntry(o.Archetype.Hash);
+                if (oy != null) lines.Add(ModelLine("part", o, oy));
+            }
+            foreach (var f in ydr.Parent?.Files ?? new System.Collections.Generic.List<CW.GameFiles.RpfFileEntry>())
+            {
+                if (!f.NameLower.EndsWith(".ybn")) continue;
+                var ybn = cache.RpfMan.GetFile<CW.GameFiles.YbnFile>(f);
+                var b = ybn?.Bounds;
+                if (b == null) continue;
+                if (b.BoxMax.X < e.BBMin.X || b.BoxMin.X > e.BBMax.X || b.BoxMax.Y < e.BBMin.Y ||
+                    b.BoxMin.Y > e.BBMax.Y || b.BoxMax.Z < e.BBMin.Z || b.BoxMin.Z > e.BBMax.Z) continue;
+                lines.Add("collision\t" + f.Path);
+            }
+            Program.Log("pickbuilding:\n" + string.Join("\n", lines));
+            return string.Join("\n", lines) + "\n";
         }
 
         // Written to a temporary file, then renamed: MLO Studio never reads half.

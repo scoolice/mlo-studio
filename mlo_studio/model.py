@@ -265,6 +265,33 @@ class Opening(_Upright):
 
 
 @dataclass
+class GameModel:
+    """One of the game's own map models, as placed in the world (see
+    buildings.py). Only where its files are is kept, never their contents."""
+    archetype: str
+    ydr: str                    # its model file, a path in the game's archives
+    ymap: str = ""              # the placement file that puts it there
+    pos: list = field(default_factory=lambda: [0.0, 0.0, 0.0])        # world
+    rot: list = field(default_factory=lambda: [0.0, 0.0, 0.0, 1.0])   # world orientation (x, y, z, w)
+    scale: list = field(default_factory=lambda: [1.0, 1.0, 1.0])
+    bb_min: list = field(default_factory=lambda: [0.0, 0.0, 0.0])     # the model's own box
+    bb_max: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+
+@dataclass
+class Building:
+    """A building of the game's map that the interior sits in. Openings that
+    reach its walls cut doorways and windows through its models (the main
+    one and the ones on it, e.g. lit windows and grime) and its collision.
+    The build then streams those files, cut, in place of the game's."""
+    name: str
+    models: list = field(default_factory=list)       # GameModel, the main one first
+    collisions: list = field(default_factory=list)   # .ybn files overlapping it (game paths)
+    id: str = field(default_factory=new_id)
+    locked: bool = True   # it's the game's: it can't move
+
+
+@dataclass
 class Entity:
     archetype: str
     x: float = 0.0
@@ -312,7 +339,8 @@ class Project:
     underlay_visible: bool = True
     rooms: list = field(default_factory=list)
     portals: list = field(default_factory=list)
-    openings: list = field(default_factory=list)  # holes in the walls rooms build (Opening)
+    openings: list = field(default_factory=list)  # holes in the walls rooms build, and in buildings (Opening)
+    buildings: list = field(default_factory=list)  # the game's buildings openings cut (Building)
     entities: list = field(default_factory=list)
     entity_sets: list = field(default_factory=list)
     # Set when imported from an existing .ytyp (see the note at the top).
@@ -446,7 +474,7 @@ class Project:
         return f"{base}{i}"
 
     def remove(self, obj) -> None:
-        for lst in (self.rooms, self.portals, self.openings, self.entities):
+        for lst in (self.rooms, self.portals, self.openings, self.entities, self.buildings):
             if obj in lst:
                 lst.remove(obj)
         if isinstance(obj, Room):
@@ -487,12 +515,14 @@ class Project:
         d = dict(d)
         d.pop("version", None)
         p = cls(**{k: v for k, v in d.items()
-                   if k not in ("rooms", "portals", "openings", "entities", "entity_sets")})
+                   if k not in ("rooms", "portals", "openings", "entities", "entity_sets", "buildings")})
         p.rooms = [Room(**r) for r in d.get("rooms", [])]
         p.portals = [Portal(**x) for x in d.get("portals", [])]
         p.openings = [Opening(**x) for x in d.get("openings", [])]
         p.entities = [Entity(**x) for x in d.get("entities", [])]
         p.entity_sets = [EntitySet(**x) for x in d.get("entity_sets", [])]
+        p.buildings = [Building(**{**b, "models": [GameModel(**m) for m in b.get("models", [])]})
+                       for b in d.get("buildings", [])]
         return p
 
     def save(self, path: str) -> None:

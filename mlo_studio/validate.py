@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 from .model import Project, Room, Portal, Entity, LIMBO, UNLISTED, polygon_problem
-from . import walls
+from . import buildings, walls
 from .cwbridge import room_values, portal_values, entity_values
 
 ERROR, WARN, INFO = "error", "warning", "info"
@@ -70,7 +70,10 @@ def _validate(p: Project) -> list[Issue]:
         add(ERROR, "Wall thickness must be above 0 for rooms that build their own walls.",
             hint="Click empty space and set Wall thickness (0.2 m is usual).")
     elif p.wall_thickness > 0:
+        on_buildings = {id(o) for b in p.buildings for o, _ in buildings.reaching(p, b)}
         for o in walls.stray_openings(p):
+            if id(o) in on_buildings:
+                continue  # it cuts the game's building
             add(WARN, "This opening isn't on a wall, so it doesn't cut a hole.", o,
                 hint="Draw openings on the edge of a room with 'Build walls, floor and "
                      "ceiling' ticked.")
