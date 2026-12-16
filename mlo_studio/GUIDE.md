@@ -157,16 +157,22 @@ MLO Studio shows your interior four ways at once, like the Hammer editor:
 
 - Top left, **Top**: seen from above. This is where you draw rooms, portals
   and props.
-- Top right, **Front**: seen from the front, with height going up. X goes
-  left to right.
-- Bottom left, **Side**: seen from the side, with height going up. Y goes left
-  to right.
+- Top right, **Front**: seen from the front (the south), with height going
+  up. X goes left to right.
+- Bottom left, **Right side**: seen from the right (the east), with height
+  going up. Y goes left to right.
 - Bottom right, **3D**: CodeWalker, showing your interior in the real game
   world.
 
+To change what a square shows, use the menu at its top right: Top, Front,
+Back, Left side or Right side. Back and Left side are Front and Right side
+seen from the other side, so left and right swap. Picking a view another
+square already shows swaps the two squares. MLO Studio remembers your
+choice.
+
 In every view: click to select, drag to move, use the mouse wheel to zoom,
-and drag with the right mouse button to move the view. In Front and Side,
-dragging also moves things up and down. A simple click never changes
+and drag with the right mouse button to move the view. In the front, back
+and side views, dragging also moves things up and down. A simple click never changes
 anything. Press F (or "Fit view") to fit the interior into all views.
 
 Under Properties on the right is **CodeWalker tools**: CodeWalker's own

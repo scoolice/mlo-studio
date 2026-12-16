@@ -28,6 +28,7 @@ class PlanCanvas(tk.Canvas):
     def __init__(self, master, app):
         super().__init__(master, bg=BG, highlightthickness=0, cursor="crosshair")
         self.app = app
+        self.label_top = 10  # px: where the "↑ +Y" label goes (below a view menu)
         self.scale = 28.0       # pixels per metre
         self.ox = 450.0         # screen position of world origin
         self.oy = 330.0
@@ -387,8 +388,8 @@ class PlanCanvas(tk.Canvas):
         ox, oy = self.w2s(0, 0)
         self.create_text(ox + 4, oy + 4, text="0,0", anchor="nw", fill=AXIS, font=("Segoe UI", 8))
         label = "N ↑  world view" if self.world_view else "↑ +Y (local)"
-        self.create_text(w - 10, 10, text=label, anchor="ne", fill="#8b929e",
-                         font=("Segoe UI", 10, "bold"))
+        self.create_text(w - 10, self.label_top, text=label, anchor="ne",
+                         fill="#8b929e", font=("Segoe UI", 10, "bold"))
         if self.calib_points is not None:
             n = len(self.calib_points) + 1
             self.create_text(w / 2, 14, fill=SEL, font=("Segoe UI", 11, "bold"),

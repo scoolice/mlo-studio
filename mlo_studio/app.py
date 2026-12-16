@@ -29,6 +29,15 @@ TOOLS = [("select", "Select / move  (S)"), ("room", "Draw room  (R)"),
          ("entity", "Place entity  (E)")]
 TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "o": "opening", "e": "entity"}
 SEV_ICON = {ERROR: "✖ error", WARN: "⚠ warning", INFO: "ℹ info"}
+# What each of the three 2D squares of the four views can show (the fourth
+# is CodeWalker's 3D view). The front and side views can be seen from
+# either side.
+VIEW_NAMES = {"top": "Top", "front": "Front", "back": "Back", "left": "Left side",
+              "right": "Right side"}
+DEFAULT_SQUARES = ["top", "front", "right"]  # top left, top right, bottom left
+SQUARE_GRID = [  # row, column, padx, pady
+    (0, 0, (0, 1), (0, 1)), (0, 1, (1, 0), (0, 1)), (1, 0, (0, 1), (1, 0))]
+MENU_GAP = 36  # px: the views' own labels go below their square's menu
 
 HELP_TEXT = {
     "room": "Rooms are boxes the game uses to decide what to draw. Make each one "
@@ -640,8 +649,24 @@ class App(tk.Tk):
             self.views.rowconfigure(i, weight=1, uniform="v")
             self.views.columnconfigure(i, weight=1, uniform="v")
         self.canvas = PlanCanvas(self.views, self)
-        self.front = ElevationCanvas(self.views, self, "front")
-        self.side = ElevationCanvas(self.views, self, "side")
+        # Each square has its own front/side view, used when it doesn't show
+        # the top view (there's one top view: tools, snap and level live there).
+        self.elevations = [ElevationCanvas(self.views, self, v) for v in ("back", "front", "right")]
+        self.front, self.side = self.elevations[1], self.elevations[2]
+        saved = self.settings.get("views")
+        ok = (isinstance(saved, list) and len(saved) == 3 and len(set(saved)) == 3
+              and all(v in VIEW_NAMES for v in saved))
+        self.squares = list(saved) if ok else list(DEFAULT_SQUARES)
+        for view, elevation in zip(self.squares, self.elevations):
+            if view != "top":
+                elevation.set_view(view)
+        self.view_menus = []
+        for i in range(3):
+            var = tk.StringVar(value=VIEW_NAMES[self.squares[i]])
+            menu = ttk.Combobox(self.views, textvariable=var, values=list(VIEW_NAMES.values()),
+                                state="readonly", width=10)
+            menu.bind("<<ComboboxSelected>>", lambda _e, i=i: self._view_chosen(i))
+            self.view_menus.append((menu, var))
         self._build_3d_pane(self.views)
         pw.add(self.views, weight=3)
 
@@ -1087,34 +1112,78 @@ class App(tk.Tk):
     def four_views(self):
         return self.layout_var.get() == "4"
 
+    def shown_elevations(self):
+        """The front/side views on screen now."""
+        if not self.four_views():
+            return []
+        return [e for view, e in zip(self.squares, self.elevations) if view != "top"]
+
+    def _square_widget(self, i):
+        return self.canvas if self.squares[i] == "top" else self.elevations[i]
+
     def redraw_views(self):
         self.canvas.redraw()
-        if self.four_views():
-            self.front.redraw()
-            self.side.redraw()
+        for e in self.shown_elevations():
+            e.redraw()
 
     def fit_views(self):
         self.canvas.fit_view()
-        if self.four_views():
-            self.front.fit_view()
-            self.side.fit_view()
-            if self._cw_state == "on" and self.project.rooms:  # and point the 3D camera at it
-                cwview.send(["frame", *(f"{v:.3f}" for v in cwview.frame(self.project))])
+        for e in self.shown_elevations():
+            e.fit_view()
+        if self.four_views() and self._cw_state == "on" and self.project.rooms:
+            # and point the 3D camera at it
+            cwview.send(["frame", *(f"{v:.3f}" for v in cwview.frame(self.project))])
+
+    def _view_chosen(self, i):
+        """A square's menu: show that view there. A view another square
+        already shows swaps places with this square's."""
+        menu, var = self.view_menus[i]
+        view = next(k for k, name in VIEW_NAMES.items() if name == var.get())
+        old = self.squares[i]
+        if view != old:
+            for j in range(3):
+                if self.squares[j] == view:
+                    self.squares[j] = old
+            self.squares[i] = view
+            for j, (sq, elevation) in enumerate(zip(self.squares, self.elevations)):
+                self.view_menus[j][1].set(VIEW_NAMES[sq])
+                if sq != "top" and sq != elevation.view:
+                    elevation.set_view(sq)
+            self.settings["views"] = list(self.squares)
+            self._save_settings()
+            self._apply_layout()
+            self.after(50, self._fit_new_views)
+        menu.selection_clear()
+        self._square_widget(i).focus_set()  # the menu mustn't keep the keys (Delete, tools)
+
+    def _fit_new_views(self):
+        for e in self.shown_elevations():
+            if not e._fitted:
+                e.fit_view()
+        self.redraw_views()
 
     def _apply_layout(self):
+        for w in [self.canvas] + self.elevations:
+            w.grid_remove()
         if self.four_views():
-            self.canvas.grid(row=0, column=0, rowspan=1, columnspan=1, sticky="nsew",
-                             padx=(0, 1), pady=(0, 1))
-            self.front.grid(row=0, column=1, sticky="nsew", padx=(1, 0), pady=(0, 1))
-            self.side.grid(row=1, column=0, sticky="nsew", padx=(0, 1), pady=(1, 0))
+            for i, (row, col, padx, pady) in enumerate(SQUARE_GRID):
+                w = self._square_widget(i)
+                w.grid(row=row, column=col, rowspan=1, columnspan=1, sticky="nsew",
+                       padx=padx, pady=pady)
+                w.label_top = MENU_GAP
+                menu = self.view_menus[i][0]
+                menu.place(in_=w, relx=1, x=-8, y=6, anchor="ne")
+                menu.lift()
             self.pane3d.grid(row=1, column=1, sticky="nsew", padx=(1, 0), pady=(1, 0))
             if str(self.tools_box) not in self.sidebar.panes():
                 self.sidebar.add(self.tools_box, weight=1)
         else:
-            for w in (self.front, self.side, self.pane3d):
-                w.grid_remove()
+            self.pane3d.grid_remove()
+            for menu, _ in self.view_menus:
+                menu.place_forget()
             if str(self.tools_box) in self.sidebar.panes():
                 self.sidebar.forget(self.tools_box)
+            self.canvas.label_top = 10
             self.canvas.grid(row=0, column=0, rowspan=2, columnspan=2, sticky="nsew",
                              padx=0, pady=0)
 

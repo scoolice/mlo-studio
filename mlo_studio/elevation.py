@@ -16,9 +16,13 @@ from .canvas import (AXIS, BG, BUILDING, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL
                      ROOM_COLORS, SEL, WALL_EDGE, WALL_FILL, _blend)
 from .model import Entity, Opening, Portal, Room
 
+# Seen from: its sideways axis, which way that axis runs across the screen
+# (-1: mirrored, as seen from the other side), and the axes' label.
 VIEWS = {
-    "front": ("x", "Front  (X →  Z ↑)"),
-    "side": ("y", "Side  (Y →  Z ↑)"),
+    "front": ("x", 1, "X →   Z ↑"),     # from the south, looking north
+    "back": ("x", -1, "← X   Z ↑"),     # from the north, looking south
+    "right": ("y", 1, "Y →   Z ↑"),     # from the east, looking west
+    "left": ("y", -1, "← Y   Z ↑"),     # from the west, looking east
 }
 
 
@@ -29,7 +33,8 @@ class ElevationCanvas(tk.Canvas):
     def __init__(self, master, app, view: str):
         super().__init__(master, bg=BG, highlightthickness=0, cursor="arrow")
         self.app = app
-        self.axis, self.label = VIEWS[view]
+        self.set_view(view)
+        self.label_top = 10  # px: where the axes' label goes (below a view menu)
         self.scale = 28.0
         self.ox = 200.0
         self.oy = 200.0
@@ -46,6 +51,12 @@ class ElevationCanvas(tk.Canvas):
         self.bind("<MouseWheel>", self.on_wheel)
         self.bind("<Configure>", self._on_configure)
 
+    def set_view(self, view: str):
+        """Which side it looks from: a key of VIEWS."""
+        self.view = view
+        self.axis, self.sign, self.label = VIEWS[view]
+        self._fitted = False
+
     @property
     def project(self):
         return self.app.project
@@ -53,7 +64,7 @@ class ElevationCanvas(tk.Canvas):
     # ---------------------------------------------------------- transforms
     def h(self, x, y):
         """local (x, y) -> this view's sideways coordinate."""
-        return x if self.axis == "x" else y
+        return self.sign * (x if self.axis == "x" else y)
 
     def v2s(self, h, z):
         return self.ox + h * self.scale, self.oy - z * self.scale
@@ -200,7 +211,7 @@ class ElevationCanvas(tk.Canvas):
         for g in range(math.floor(z0 / step) * step, math.ceil(z1) + 1, step):
             col = AXIS if g == 0 else (GRID_MAJOR if g % 5 == 0 else GRID_MINOR)
             self.create_line(*self.v2s(h0, g), *self.v2s(h1, g), fill=col)
-        self.create_text(w - 10, 10, text=self.label, anchor="ne", fill="#8b929e",
+        self.create_text(w - 10, self.label_top, text=self.label, anchor="ne", fill="#8b929e",
                          font=("Segoe UI", 10, "bold"))
 
     def _wall_spans(self, e):
@@ -257,12 +268,14 @@ class ElevationCanvas(tk.Canvas):
         if side is None:
             return
         a = "x" if self.axis == "x" else "y"
+        value = self.sign * hv  # back to the local coordinate
         if isinstance(obj, Room):  # normalized when the drag started: 1 is the low edge
-            setattr(obj, f"{a}{side}", hv)
-        else:  # the portal's end on that side
-            p1, p2 = getattr(obj, f"{a}1"), getattr(obj, f"{a}2")
-            low = 1 if p1 <= p2 else 2
-            setattr(obj, f"{a}{low if side == 1 else 3 - low}", hv)
+            # Seen mirrored, the edge on the screen's left is the high one.
+            setattr(obj, f"{a}{side if self.sign > 0 else 3 - side}", value)
+        else:  # the portal's end on that side of the screen
+            h1, h2 = self.sign * getattr(obj, f"{a}1"), self.sign * getattr(obj, f"{a}2")
+            low = 1 if h1 <= h2 else 2
+            setattr(obj, f"{a}{low if side == 1 else 3 - low}", value)
 
     # ---------------------------------------------------------- hit testing
     def hit(self, sx, sy):
@@ -326,7 +339,7 @@ class ElevationCanvas(tk.Canvas):
             self.app.props.refresh_values()
             return
         dh, dz = snap(hv - d["start"][0]), snap(zv - d["start"][1])
-        dx, dy = (dh, 0.0) if self.axis == "x" else (0.0, dh)
+        dx, dy = (self.sign * dh, 0.0) if self.axis == "x" else (0.0, self.sign * dh)
         if isinstance(obj, Entity):
             obj.x, obj.y, obj.z = o[0] + dx, o[1] + dy, o[2] + dz
         else:
@@ -351,7 +364,7 @@ class ElevationCanvas(tk.Canvas):
 
     def on_hover(self, ev):
         hv, zv = self.s2v(ev.x, ev.y)
-        self.app.set_status(f"local {self.axis} {hv:7.2f}  z {zv:7.2f}")
+        self.app.set_status(f"local {self.axis} {self.sign * hv:7.2f}  z {zv:7.2f}")
         self.config(cursor="sizing" if self._handle_at(ev.x, ev.y) else "arrow")
 
     def on_wheel(self, ev):

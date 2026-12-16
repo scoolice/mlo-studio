@@ -442,6 +442,54 @@ class ImportedInUi(unittest.TestCase):
         self.assertTrue(self.app.front.winfo_ismapped())
         self.assertTrue(self.app.pane3d.winfo_ismapped())
 
+    def choose(self, square, name):
+        menu, var = self.app.view_menus[square]
+        var.set(name)
+        self.app._view_chosen(square)
+        self.app.update()
+
+    def test_view_menus_swap_hide_and_remember(self):
+        from mlo_studio.app import DEFAULT_SQUARES
+        app = self.app
+        self.assertEqual(app.squares, DEFAULT_SQUARES)
+        self.choose(1, "Top")  # top already in square 0: the two swap
+        self.assertEqual(app.squares, ["front", "top", "right"])
+        self.assertEqual(app.view_menus[0][1].get(), "Front")
+        self.assertEqual(app.canvas.grid_info()["column"], 1)
+        self.assertIs(app.elevations[0].view, "front")
+        self.choose(1, "Back")  # no top view at all
+        self.assertEqual(app.squares, ["front", "back", "right"])
+        self.assertFalse(app.canvas.winfo_ismapped())
+        self.assertEqual(len(app.shown_elevations()), 3)
+        self.assertEqual(app.settings["views"], ["front", "back", "right"])
+        self.assertIsNot(app.focus_get(), app.view_menus[1][0])  # the keys go back to the view
+        self.app.layout_var.set("1")  # one view: always the top view
+        self.app._apply_layout()
+        self.app.update()
+        self.assertTrue(app.canvas.winfo_ismapped())
+        self.assertFalse(app.view_menus[0][0].winfo_ismapped())
+
+    def test_mirrored_views_drag_and_resize_the_right_way(self):
+        self.choose(2, "Left side")  # the side view, seen from the west: +Y runs left
+        view, r = self.app.side, self.p.rooms[0]
+        self.assertEqual(view.view, "left")
+        view.fit_view()
+        ev = self._at(view, self.p.entities[0])
+        view.on_down(ev)
+        e = self.app.selection
+        y = e.y
+        step = view.scale
+        view.on_move(SimpleNamespace(x=ev.x + step, y=ev.y))
+        view.on_up(SimpleNamespace(x=ev.x + step, y=ev.y))
+        self.assertAlmostEqual(e.y, y - 1, places=6)  # right on screen is -Y here
+        y1, y2 = r.y1, r.y2
+        sx, sy = self._grab(view, r, 2, 1)  # the edge on the screen's right: the low Y one
+        view.on_down(SimpleNamespace(x=sx, y=sy))
+        view.on_move(SimpleNamespace(x=sx + step, y=sy))
+        view.on_up(SimpleNamespace(x=sx + step, y=sy))
+        self.assertAlmostEqual(r.y1, y1 - 1, places=6)
+        self.assertEqual(r.y2, y2)
+
     def test_room_texture(self):
         from mlo_studio import app as A
         from mlo_studio.model import Project, Room

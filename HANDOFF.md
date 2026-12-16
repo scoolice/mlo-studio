@@ -129,7 +129,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 234 tests
+python -m unittest discover -s tests -v        # 242 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -213,6 +213,19 @@ Built and working:
     (`elevation.ElevationCanvas`: select, drag to move including Z, zoom,
     pan; a click never edits, same `DRAG_START` rule), and a 3D pane.
     `App.redraw_views` / `fit_views` keep them in step.
+  - **A view menu per 2D square** (Dec 15, owner's request): Top, Front,
+    Back, Left side, Right side (`app.VIEW_NAMES`; default
+    `DEFAULT_SQUARES` = top, front, right, saved per user as the `views`
+    setting). There is one top view (tools, snap, level and the underlay
+    live on `App.canvas`), so picking a view another square shows **swaps**
+    the two; the top view can also be hidden. Each square has its own
+    `ElevationCanvas` (`App.elevations`; `app.front`/`app.side` are squares
+    2 and 3), set with `set_view`. Back and Left are mirrored (`sign` -1
+    in `elevation.VIEWS`): `h()`, resizing (the screen's left edge is the
+    high one), moving and the status readout all use it. The menus are
+    `ttk.Combobox`es `place`d in each square's top right; the views' own
+    labels move down (`label_top`). After a pick the focus goes back to
+    the view, or the menu would keep the keys.
   - The 3D pane: on start (`_auto_start_3d`, setting `start_3d`), a worker
     thread runs `cwview.open_3d_view(cw, hwnd)`, which starts the add-on
     with `--embed <hwnd>` (or sends `embed <hwnd>` to a running one). The
@@ -723,7 +736,7 @@ mlo_studio/
   packager.py               build_resource (FiveM resource folder)
   validate.py               validate_project, scan_resource
   canvas.py                 PlanCanvas (top view)
-  elevation.py              ElevationCanvas (front and side views; move and resize)
+  elevation.py              ElevationCanvas (front, back and side views; move and resize)
   meshgen.py                wall shape -> model (.ydr.xml + .dds) and collision (.ybn.xml) XML
   walls.py                  wall types, room walls and openings -> generated models and collision
   history.py                undo / redo (project snapshots)
