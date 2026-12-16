@@ -87,6 +87,11 @@ class Room:
     raw: str = ""
     orig: dict = field(default_factory=dict)
     make_walls: bool = False  # MLO Studio builds its walls, floor and ceiling (walls.py)
+    # Their textures: {"txd": a game texture dictionary, "name": a texture in
+    # it, "size": metres per repeat}, or None for MLO Studio's plaster.
+    walls_tex: dict | None = None
+    floor_tex: dict | None = None
+    ceiling_tex: dict | None = None
     locked: bool = False      # can't be clicked or dragged in the views (only in MLO Studio)
     # The box stored in the imported file, [x1, y1, z1, x2, y2, z2], when it
     # disagreed with the room's walls and the room is shown where its walls are.
@@ -298,6 +303,7 @@ class Project:
     collision: str = ""                  # the interior's collision .ybn (no extension), "" = none
     walls: dict = field(default_factory=dict)  # wall types MLO Studio makes: name -> meshgen.Wall settings
     wall_thickness: float = 0.2          # walls of rooms with make_walls, centred on their edges
+    exterior_tex: dict | None = None     # their texture outside, as Room.walls_tex
     # Map underlay: a north-up top-down image placed in WORLD coordinates.
     underlay_path: str = ""
     underlay_x: float = 0.0              # world X of the image's top-left pixel

@@ -442,6 +442,85 @@ class ImportedInUi(unittest.TestCase):
         self.assertTrue(self.app.front.winfo_ismapped())
         self.assertTrue(self.app.pane3d.winfo_ismapped())
 
+    def test_room_texture(self):
+        from mlo_studio import app as A
+        from mlo_studio.model import Project, Room
+        p = Project(name="tex_test")
+        r = Room("shop", 0, 0, 6, 5, make_walls=True)
+        p.rooms.append(r)
+        self.app._set_project(p)
+        self.app.select(r)
+        self.app.update()
+        props = self.app.props
+        self.assertEqual(props.vars["floor_tex"][0].get(), "MLO Studio plaster")
+        tiles = {"txd": "v_int_24", "name": "v_24_floor", "size": 2.0}
+        with mock.patch.object(A.texpicker, "choose", return_value=(tiles,)):
+            props._choose_texture("floor_tex")
+        self.assertEqual(r.floor_tex, tiles)
+        self.assertEqual(props.vars["floor_tex"][0].get(), "v_24_floor (v_int_24), every 2 m")
+        with mock.patch.object(A.texpicker, "choose", return_value=None):  # cancelled
+            props._choose_texture("floor_tex")
+        self.assertEqual(r.floor_tex, tiles)
+        self.app.undo()
+        self.assertIsNone(self.app.project.rooms[0].floor_tex)
+
+
+@unittest.skipUnless(HAVE_TK, "no display")
+class TexturePickerUi(unittest.TestCase):
+    """The picker, from previews the add-on made earlier (no CodeWalker)."""
+
+    def setUp(self):
+        from mlo_studio import cwview
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = tmp.name
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        with open(cwview.ytds_file(self.cache), "w", encoding="utf-8") as fh:
+            fh.write("v_int_24\tx64i.rpf\\levels\\gta5\\interiors\\v_int_24.ytd\n"
+                     "vehshare\tx64e.rpf\\levels\\gta5\\vehicles.rpf\\vehshare.ytd\n")
+        folder = cwview.previews_folder("v_int_24", self.cache)
+        os.makedirs(folder)
+        tk.PhotoImage(master=self.root, width=8, height=8).write(os.path.join(folder, "0.png"), format="png")
+        with open(os.path.join(folder, "index.txt"), "w", encoding="utf-8") as fh:
+            fh.write("v_24_floor\t512\t512\t0.png\nv_24_wall\t256\t256\t\n")
+        self.send = mock.patch("mlo_studio.cwview.send", return_value=False)
+        self.send.start()
+        self.addCleanup(self.send.stop)
+
+    def picker(self, current=None):
+        from mlo_studio import texpicker
+        d = texpicker.TexturePicker(self.root, current, cache=self.cache)
+        self.root.update()
+        return d
+
+    def test_choose(self):
+        d = self.picker()
+        self.assertEqual(d.shown_ytds, ["v_int_24"])  # interiors only
+        d.interiors.set(False)
+        d.search.set("veh")
+        self.assertEqual(d.shown_ytds, ["vehshare"])
+        d.search.set("")
+        d._open("v_int_24")
+        self.assertEqual([t[0] for t in d.textures], ["v_24_floor", "v_24_wall"])
+        self.assertEqual(len(d.images), 1)  # one has no preview
+        d._choose("v_24_wall")
+        d.size.set("0,5")
+        d._ok()
+        self.assertEqual(d.result, ({"txd": "v_int_24", "name": "v_24_wall", "size": 0.5},))
+
+    def test_opens_on_the_current_choice(self):
+        d = self.picker({"txd": "v_int_24", "name": "v_24_floor", "size": 3.0})
+        self.assertEqual((d.txd, d.chosen, d.size.get()), ("v_int_24", ("v_int_24", "v_24_floor"), "3"))
+        d._plaster()
+        self.assertEqual(d.result, ({"size": 3.0},))
+
+    def test_without_the_3d_view(self):
+        d = self.picker()
+        d._open("vehshare")  # no previews yet, and nothing to ask
+        self.assertIn("open it", d.status.cget("text"))
+        d.destroy()
+
 
 @unittest.skipUnless(HAVE_TK, "no display")
 class ShapedRoomInUi(unittest.TestCase):

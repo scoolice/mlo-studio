@@ -295,6 +295,72 @@ def quit_codewalker() -> bool:
     return send(["quit"])
 
 
+# ------------------------------------------------------------ game textures
+# For the texture picker: the add-on lists the game's texture dictionaries
+# (.ytd) and makes previews of one's textures. Both are kept, in a folder
+# that lasts between runs (the game's textures don't change).
+def texture_cache() -> str:
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    return os.path.join(base, "MLO Studio", "textures")
+
+
+def ytds_file(cache: str | None = None) -> str:
+    return os.path.join(cache or texture_cache(), "ytds.txt")
+
+
+def request_ytds(cache: str | None = None) -> bool:
+    """Asks the add-on for the list (see read_ytds). False if it isn't running."""
+    path = ytds_file(cache)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    return send(["ytds", path])
+
+
+def read_ytds(cache: str | None = None) -> list[tuple[str, str]] | None:
+    """[(name, path in the game's archives)] by name, or None until listed.
+    Leaves out the high-detail copies ("name+hidr"...), which the game
+    swaps in for their dictionary by itself."""
+    try:
+        with open(ytds_file(cache), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    out = {}
+    for line in lines:
+        name, _, where = line.partition("\t")
+        if name and "+" not in name:
+            out.setdefault(name.lower(), where)
+    return sorted(out.items())
+
+
+def previews_folder(txd: str, cache: str | None = None) -> str:
+    return os.path.join(cache or texture_cache(), "previews", txd.lower())
+
+
+def request_textures(txd: str, cache: str | None = None) -> bool:
+    """Asks the add-on for previews of a dictionary's textures (see
+    read_textures). False if it isn't running."""
+    return send(["textures", txd.lower(), previews_folder(txd, cache)])
+
+
+def read_textures(txd: str, cache: str | None = None) -> list[tuple[str, int, int, str]] | None:
+    """[(texture, width, height, preview .png path or "")], or None until the
+    previews are made."""
+    folder = previews_folder(txd, cache)
+    try:
+        with open(os.path.join(folder, "index.txt"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    out = []
+    for line in lines:
+        f = line.split("\t")
+        if len(f) == 4 and f[1].isdigit() and f[2].isdigit():
+            out.append((f[0], int(f[1]), int(f[2]), os.path.join(folder, f[3]) if f[3] else ""))
+    return out
+
+
 def embedded_window(host: int) -> int:
     """The window shown inside `host` (CodeWalker, once it's there), or 0."""
     if os.name != "nt" or not host:

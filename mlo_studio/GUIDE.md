@@ -234,7 +234,14 @@ For simple rooms, MLO Studio can build the shell itself:
 - View > "Lock the 3D view on the interior" keeps every room and portal
   outlined in the 3D view while you work.
 
-The walls are plain plaster for now; textures come later.
+Textures: the walls start as plain plaster. To change it, select a room
+and click "..." next to Walls texture, Floor texture or Ceiling texture
+(for the outside of the building: click empty space, then Outside
+texture). Search for a texture file (try the shop's name, e.g. "247"),
+click it to see its textures, pick one, and set how many metres it
+covers before it repeats. The 3D view must be running the first time.
+Your interior only names the game's texture, so nothing of the game's is
+copied into your files. "Use MLO Studio plaster" puts the plaster back.
 
 ## Step 6 - Build the resource
 

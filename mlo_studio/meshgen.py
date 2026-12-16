@@ -3,7 +3,8 @@
 MLO Studio building walls itself (see HANDOFF.md, "the one-stop shop"):
 straight wall pieces with rectangular holes (Slab), as
 
-  * a model (.ydr.xml) with a small generated texture (.dds) embedded, and
+  * a model (.ydr.xml) with a small generated texture (.dds) embedded, or
+    textures from the game's own texture dictionaries, and
   * a collision (.ybn.xml) made of boxes (and triangles for shaped floors),
     which is what stops you walking through it in game.
 
@@ -44,6 +45,14 @@ class Mesh:
         self.normals += [normal] * 3
         self.uvs += uvs
         self.indices += [base, base + 1, base + 2]
+
+    def extend(self, other: "Mesh"):
+        """Adds all of `other`'s triangles."""
+        base = len(self.positions)
+        self.positions += other.positions
+        self.normals += other.normals
+        self.uvs += other.uvs
+        self.indices += [base + i for i in other.indices]
 
     def bounds(self):
         xs, ys, zs = zip(*self.positions)
@@ -265,35 +274,16 @@ def _sphere(lo, hi):
     return c, math.dist(lo, hi) / 2
 
 
-def ydr_xml(name: str, mesh: Mesh, texture: str) -> str:
-    """A drawable with one geometry and the default shader, its diffuse
-    texture embedded from `texture`.dds next to the XML."""
-    lo, hi = mesh.bounds()
-    centre, radius = _sphere(lo, hi)
-    verts = "\n".join(
-        f"       {_f(p[0])} {_f(p[1])} {_f(p[2])}   {_f(n[0])} {_f(n[1])} {_f(n[2])}"
-        f"   255 255 255 255   {_f(u[0])} {_f(u[1])}"
-        for p, n, u in zip(mesh.positions, mesh.normals, mesh.uvs))
-    idx = mesh.indices
-    rows = "\n".join("       " + " ".join(str(i) for i in idx[r:r + 24]) for r in range(0, len(idx), 24))
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<Drawable>
- <Name>{name}</Name>
-{_xyz("BoundingSphereCenter", centre, " ")}
- <BoundingSphereRadius value="{_f(radius)}" />
-{_xyz("BoundingBoxMin", lo, " ")}
-{_xyz("BoundingBoxMax", hi, " ")}
- <LodDistHigh value="9998" />
- <LodDistMed value="9998" />
- <LodDistLow value="9998" />
- <LodDistVlow value="9998" />
- <FlagsHigh value="1" />
- <FlagsMed value="0" />
- <FlagsLow value="0" />
- <FlagsVlow value="0" />
- <ShaderGroup>
-  <TextureDictionary>
-   <Item>
+def joined(meshes) -> Mesh:
+    """One Mesh with all of `meshes`' triangles."""
+    out = Mesh()
+    for m in meshes:
+        out.extend(m)
+    return out
+
+
+def _embedded(texture: str) -> str:
+    return f"""   <Item>
     <Name>{texture}</Name>
     <Unk32 value="128" />
     <Usage>DIFFUSE</Usage>
@@ -304,10 +294,11 @@ def ydr_xml(name: str, mesh: Mesh, texture: str) -> str:
     <MipLevels value="1" />
     <Format>D3DFMT_A8R8G8B8</Format>
     <FileName>{texture}.dds</FileName>
-   </Item>
-  </TextureDictionary>
-  <Shaders>
-   <Item>
+   </Item>"""
+
+
+def _shader(texture: str) -> str:
+    return f"""   <Item>
     <Name>default</Name>
     <FileName>default.sps</FileName>
     <RenderBucket value="0" />
@@ -322,19 +313,19 @@ def ydr_xml(name: str, mesh: Mesh, texture: str) -> str:
      <Item name="globalAnimUV1" type="Vector" x="0" y="1" z="0" w="0" />
      <Item name="globalAnimUV0" type="Vector" x="1" y="0" z="0" w="0" />
     </Parameters>
-   </Item>
-  </Shaders>
- </ShaderGroup>
- <DrawableModelsHigh>
-  <Item>
-   <RenderMask value="255" />
-   <Flags value="0" />
-   <HasSkin value="0" />
-   <BoneIndex value="0" />
-   <Unknown1 value="0" />
-   <Geometries>
-    <Item>
-     <ShaderIndex value="0" />
+   </Item>"""
+
+
+def _geometry(i: int, mesh: Mesh) -> str:
+    lo, hi = mesh.bounds()
+    verts = "\n".join(
+        f"       {_f(p[0])} {_f(p[1])} {_f(p[2])}   {_f(n[0])} {_f(n[1])} {_f(n[2])}"
+        f"   255 255 255 255   {_f(u[0])} {_f(u[1])}"
+        for p, n, u in zip(mesh.positions, mesh.normals, mesh.uvs))
+    idx = mesh.indices
+    rows = "\n".join("       " + " ".join(str(i) for i in idx[r:r + 24]) for r in range(0, len(idx), 24))
+    return f"""    <Item>
+     <ShaderIndex value="{i}" />
      <BoundingBoxMin x="{_f(lo[0])}" y="{_f(lo[1])}" z="{_f(lo[2])}" w="0" />
      <BoundingBoxMax x="{_f(hi[0])}" y="{_f(hi[1])}" z="{_f(hi[2])}" w="0" />
      <VertexBuffer>
@@ -354,7 +345,50 @@ def ydr_xml(name: str, mesh: Mesh, texture: str) -> str:
 {rows}
       </Data>
      </IndexBuffer>
-    </Item>
+    </Item>"""
+
+
+def ydr_xml(name: str, parts: list) -> str:
+    """A drawable with a geometry per part, (Mesh, texture, embedded), each
+    with the default shader and that diffuse texture: embedded from
+    `texture`.dds next to the XML, or, not embedded, a game texture found
+    through the archetype's texture dictionary."""
+    lo, hi = joined(m for m, _, _ in parts).bounds()
+    centre, radius = _sphere(lo, hi)
+    embedded = list(dict.fromkeys(t for _, t, e in parts if e))
+    textures = ("  <TextureDictionary>\n" + "\n".join(_embedded(t) for t in embedded)
+                + "\n  </TextureDictionary>\n") if embedded else ""
+    shaders = "\n".join(_shader(t) for _, t, _ in parts)
+    geometries = "\n".join(_geometry(i, m) for i, (m, _, _) in enumerate(parts))
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Drawable>
+ <Name>{name}</Name>
+{_xyz("BoundingSphereCenter", centre, " ")}
+ <BoundingSphereRadius value="{_f(radius)}" />
+{_xyz("BoundingBoxMin", lo, " ")}
+{_xyz("BoundingBoxMax", hi, " ")}
+ <LodDistHigh value="9998" />
+ <LodDistMed value="9998" />
+ <LodDistLow value="9998" />
+ <LodDistVlow value="9998" />
+ <FlagsHigh value="1" />
+ <FlagsMed value="0" />
+ <FlagsLow value="0" />
+ <FlagsVlow value="0" />
+ <ShaderGroup>
+{textures}  <Shaders>
+{shaders}
+  </Shaders>
+ </ShaderGroup>
+ <DrawableModelsHigh>
+  <Item>
+   <RenderMask value="255" />
+   <Flags value="0" />
+   <HasSkin value="0" />
+   <BoneIndex value="0" />
+   <Unknown1 value="0" />
+   <Geometries>
+{geometries}
    </Geometries>
   </Item>
  </DrawableModelsHigh>
@@ -365,10 +399,12 @@ def ydr_xml(name: str, mesh: Mesh, texture: str) -> str:
 
 def archetype_ytyp_xml(file_name: str, models: list) -> str:
     """A .ytyp defining plain archetypes, one per model: (name, Mesh, lod
-    distance). The game needs one before it can place a model; its textures
-    come embedded in the .ydr, so no texture dictionary."""
+    distance, texture dictionary). The game needs one before it can place a
+    model. The texture dictionary ("" for none: everything embedded) is where
+    the game looks for textures the .ydr doesn't hold, such as one of the
+    game's own .ytd files."""
     items = []
-    for name, mesh, lod in models:
+    for name, mesh, lod, txd in models:
         lo, hi = mesh.bounds()
         centre, radius = _sphere(lo, hi)
         items.append(f"""  <Item type="CBaseArchetypeDef">
@@ -381,7 +417,7 @@ def archetype_ytyp_xml(file_name: str, models: list) -> str:
    <bsRadius value="{_f(radius)}" />
    <hdTextureDist value="{_f(lod)}" />
    <name>{name}</name>
-   <textureDictionary />
+   {f"<textureDictionary>{txd}</textureDictionary>" if txd else "<textureDictionary />"}
    <clipDictionary />
    <drawableDictionary />
    <physicsDictionary />

@@ -1,8 +1,7 @@
 # Handoff: MLO Studio
 
 Notes for the next agent (or person) working on this repo. Read this first,
-then `README.md`. Last updated Dec 3 2026, on the owner's main PC, before
-moving development back to the laptop.
+then `README.md`. Last updated Dec 15 2026, on the laptop.
 
 ## The owner (read before anything else)
 
@@ -50,8 +49,10 @@ for anything bigger (curved walls, trim, custom models). Agreed plan, in order:
 2. ~~**Rooms with real walls**~~: **done Dec 3** (see "Walls MLO Studio makes").
    The owner decided that holes come from **openings**, which are separate from
    portals and never linked to them.
-3. **Textures per surface:** first from the game's own texture dictionaries
-   (nothing to ship), later the owner's own images.
+3. **Textures per surface:** ~~from the game's own texture dictionaries~~
+   **done Dec 15** (see "Textures per surface" under "Walls MLO Studio
+   makes"). Later: the owner's own images, and splitting a face so parts of
+   it get different textures (see "Suggested next tasks").
 4. **Prop placement:** searchable prop browser, click to drop, snap to floor
    or wall.
 5. **Doors in existing interiors** (cutting Rockstar's own wall mesh): last,
@@ -128,7 +129,7 @@ game.
 
 ```
 python run.py                                  # or double-click "MLO Studio.bat"
-python -m unittest discover -s tests -v        # 199 tests
+python -m unittest discover -s tests -v        # 211 tests
 set MLO_STUDIO_VANILLA_DIR=C:\mlo_vanilla\ytyp # optional: 91 Rockstar interiors
 dotnet build codewalker_addon -c Release       # needs CODEWALKER_DIR
 codewalker_addon\bin\Release\net48\MloStudio.CodeWalker.exe --goto 376.14 329.26 104
@@ -416,7 +417,35 @@ Built and working:
     the game uses the room number of the surface you stand on to decide
     which room you are in. Give each room's floor its room's number (a
     material per room in `ybn_xml`).
-  - Not done: textures (plan step 3), and any test in game.
+  - **Textures per surface** (built Dec 8, checked in the app on the
+    laptop Dec 15 with the 24/7's `v_66_247_txd`):
+    - `Room.walls_tex` / `floor_tex` / `ceiling_tex` and
+      `Project.exterior_tex` (the outside): `{"txd", "name", "size"}` or
+      None for MLO Studio's plaster. `size` is metres per repeat.
+      `walls.surface()` turns one into `(txd, texture, size)`.
+    - Nothing of the game's is copied: the shell model only names the
+      texture, and its archetype names the dictionary. An archetype can
+      only name one dictionary, so `walls.shell_models` gives a shell
+      that uses two a second model (`<shell>_2`) for the other's surfaces
+      (`shell_parts`: room -> {surface: Mesh}).
+    - The picker (`texpicker.py`, the "..." next to each texture in the
+      properties panel): a searchable list of the game's `.ytd` files
+      ("Interiors only" keeps likely interior ones) and a grid of previews.
+      The add-on makes both (`ytds` and `textures` pipe commands,
+      `Bridge.WriteYtds` / `WriteTextures`, 96 px PNGs), so the 3D view
+      must be running the first time. They're kept in
+      `%LOCALAPPDATA%\MLO Studio\textures` (`cwview.texture_cache`).
+      High-detail copies (`name+hidr`) are left out of the list.
+    - Checked Dec 15: walls, floor, the right way round (text on a logo
+      texture reads correctly on both walls), 1 m and 2 m repeats, and the
+      live update (about a second). Not checked by eye: ceiling, outside,
+      and shaped rooms (unit tests cover them).
+    - Seen once, not confirmed: a "..." button right after the picker
+      closed needed a second click (Space on it always worked). The mouse
+      may have been in use at the same time. Also, the status bar keeps
+      "Starting CodeWalker... the interior shows once the world has
+      loaded." (`cwview.py`) after it has loaded.
+  - Not done: any test in game.
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findmlo.ps1` finds which `.ytyp` defines an interior and which placement
     ymaps put interiors near a position;
@@ -455,11 +484,20 @@ Built and working:
    every room, including empty ones, from the room's own box. First thing on
    the desktop: select the DinerBase instance and check both rooms are
    outlined and stay selected.
-3b. **The one-stop-shop plan** under "Direction" above: walls, doors and
-   windows are done (see "Walls MLO Studio makes"). Next, in the owner's
-   order (Dec 3): **textures per surface**. The **prop browser** (search the
-   game's props, click to drop, snap to floor/wall) is a good idea the owner
-   wants **later**.
+3b. **The one-stop-shop plan** under "Direction" above: walls, doors,
+   windows and textures per surface are done (see "Walls MLO Studio
+   makes"). Next, as the owner asked on Dec 15:
+   - **Split tool for faces:** cut a wall, floor or ceiling face into parts
+     so each part can have its own texture (e.g. tiles on the lower half of
+     a wall, a different floor in one corner). Today a texture covers all
+     of a room's walls, its whole floor or its whole ceiling.
+   - **Rooms that aren't rectangles, e.g. 45-degree corners:** shaped rooms
+     with mitred angled walls already exist (see "Shaped rooms"), but you
+     start from a rectangle and drag corners. The owner wants this to be
+     easy; likely a click-the-corners drawing tool and snapping corners to
+     45-degree angles. Ask what's missing before building.
+   The **prop browser** (search the game's props, click to drop, snap to
+   floor/wall) is a good idea the owner wants **later**.
    - ~~Locking and undo~~: done Dec 3. **Undo** (`history.History`):
      snapshots of `Project.to_dict()` as JSON after every `App.changed()`,
      100 steps, the selection kept by id, the "unsaved" star from
@@ -570,7 +608,8 @@ mlo_studio/
   xmlgen.py                 build_ytyp / build_ymap (lossless patching of raw XML)
   cwbridge.py               import_ytyp (+ _rooms_from_walls), apply_ymap_placement, parse_coords
   cwconvert.py              XML -> binary via CodeWalker.Core; per-user settings
-  cwview.py                 View in CodeWalker: build, convert, send to the add-on; 3D-pane start/embed/quit
+  cwview.py                 View in CodeWalker: build, convert, send to the add-on; 3D-pane start/embed/quit; texture lists and previews
+  texpicker.py              the texture picker window
   setup_check.py            launch requirements check; installs CodeWalker from its zip
   packager.py               build_resource (FiveM resource folder)
   validate.py               validate_project, scan_resource

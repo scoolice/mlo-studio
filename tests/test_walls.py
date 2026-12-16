@@ -79,14 +79,30 @@ class WallShape(unittest.TestCase):
 class Xml(unittest.TestCase):
     def test_parse(self):
         m = meshgen.Wall().mesh()
-        ydr = ET.fromstring(meshgen.ydr_xml("w", m, "tex"))
+        ydr = ET.fromstring(meshgen.ydr_xml("w", [(m, "tex", True)]))
         data = ydr.find("DrawableModelsHigh/Item/Geometries/Item/VertexBuffer/Data").text.split()
         self.assertEqual(len(data), len(m.positions) * 12)  # pos, normal, colour, uv
         ybn = ET.fromstring(meshgen.ybn_xml([meshgen.box_corners(b) for b in meshgen.Wall().solid_boxes()]))
         child = ybn.find("Bounds/Children/Item")
         self.assertEqual(len(child.findall("Polygons/Box")), 3)
         self.assertEqual(len(child.find("Vertices").text.strip().splitlines()), 12)
-        ET.fromstring(meshgen.archetype_ytyp_xml("w_walls", [("w", m, 100.0)]))
+        ET.fromstring(meshgen.archetype_ytyp_xml("w_walls", [("w", m, 100.0, "")]))
+
+    def test_game_textures(self):
+        # A geometry per texture; only MLO Studio's own is embedded, and the
+        # archetype names the game's dictionary for the rest.
+        m = meshgen.Wall().mesh()
+        ydr = ET.fromstring(meshgen.ydr_xml("w", [(m, "plaster", True), (m, "v_tiles", False)]))
+        self.assertEqual([i.findtext("Name") for i in ydr.findall("ShaderGroup/TextureDictionary/Item")],
+                         ["plaster"])
+        self.assertEqual([i.findtext("Parameters/Item/Name") for i in ydr.findall("ShaderGroup/Shaders/Item")],
+                         ["plaster", "v_tiles"])
+        self.assertEqual([g.find("ShaderIndex").get("value")
+                          for g in ydr.findall("DrawableModelsHigh/Item/Geometries/Item")], ["0", "1"])
+        only_game = ET.fromstring(meshgen.ydr_xml("w", [(m, "v_tiles", False)]))
+        self.assertIsNone(only_game.find("ShaderGroup/TextureDictionary"))
+        ytyp = ET.fromstring(meshgen.archetype_ytyp_xml("w_walls", [("w", m, 100.0, "v_int_24")]))
+        self.assertEqual(ytyp.findtext("archetypes/Item/textureDictionary"), "v_int_24")
 
     def test_dds_header(self):
         dds = meshgen.plaster_dds(64)
@@ -296,6 +312,50 @@ class RoomWalls(unittest.TestCase):
         self.assertFalse(walls.has_walls(p))
 
 
+class Textures(unittest.TestCase):
+    def test_surfaces_of_a_room(self):
+        p, shop, _ = two_rooms()
+        shop.floor_tex = {"txd": "V_Int_24", "name": "v_24_floor", "size": 2.0}
+        parts = walls.shell_parts(p)[shop.id]
+        floor = ("v_int_24", "v_24_floor", 2.0)
+        self.assertEqual(set(parts), {walls.PLASTER, floor})
+        # The floor alone, at 2 m per repeat: the 6 x 5 m shop is 3 x 2.5 repeats.
+        m = parts[floor]
+        self.assertEqual(len(m.positions), 4)
+        us, vs = zip(*m.uvs)
+        self.assertEqual((max(us) - min(us), max(vs) - min(vs)), (3.0, 2.5))
+
+    def test_one_dictionary_per_model(self):
+        p, shop, back = two_rooms()
+        shop.floor_tex = {"txd": "v_int_24", "name": "floor", "size": 1.0}
+        shop.walls_tex = {"txd": "v_int_9", "name": "tiles", "size": 1.0}
+        p.exterior_tex = {"txd": "v_int_24", "name": "brick", "size": 1.0}
+        models = {m.name: m for m in walls.shell_models(p)}
+        self.assertEqual(list(models), ["test_mlo_room1", "test_mlo_room1_2", "test_mlo_room2",
+                                        "test_mlo_exterior"])
+        # Plaster (the ceiling) goes with the first dictionary.
+        self.assertEqual({s[1] for s in models["test_mlo_room1"].parts}, {"floor", walls.TEXTURE})
+        self.assertEqual(models["test_mlo_room1_2"].txd, "v_int_9")
+        self.assertEqual(models["test_mlo_room2"].txd, "")
+        self.assertEqual(models["test_mlo_exterior"].txd, "v_int_24")
+        # Both of the shop's models are in the shop.
+        ents = walls.shell_entities(p)
+        self.assertEqual([e.room for e in ents[:2]], [shop.id, shop.id])
+        with tempfile.TemporaryDirectory() as d:
+            files = walls.write_xml(p, d)
+            ytyp = ET.parse([f for f in files if f.endswith(".ytyp.xml")][0]).getroot()
+        self.assertEqual([i.findtext("textureDictionary") or "" for i in ytyp.findall("archetypes/Item")],
+                         ["v_int_24", "v_int_9", "", "v_int_24"])
+
+    def test_saved_with_the_room(self):
+        p, shop, _ = two_rooms()
+        shop.walls_tex = {"txd": "v_int_9", "name": "tiles", "size": 0.5}
+        p.exterior_tex = {"txd": "v_int_24", "name": "brick", "size": 1.0}
+        q = Project.from_dict(p.to_dict())
+        self.assertEqual(q.rooms[0].walls_tex, shop.walls_tex)
+        self.assertEqual(q.exterior_tex, p.exterior_tex)
+
+
 class OneKindOfDoor(unittest.TestCase):
     """Doors and windows are openings, in placed walls as in rooms' walls."""
 
@@ -368,6 +428,15 @@ class ShapedRooms(unittest.TestCase):
         self.assertFalse(r.shaped)
         self.assertEqual(walls.shell_meshes(p)[r.id], walls.shell_meshes(plain)[r.id])
         self.assertEqual(walls.collision_boxes(p), walls.collision_boxes(plain))
+
+    def test_shaped_floor_texture(self):
+        p, r = cut_corner()
+        r.floor_tex = {"txd": "v_int_24", "name": "v_24_floor", "size": 2.0}
+        floor = walls.shell_parts(p)[r.id][("v_int_24", "v_24_floor", 2.0)]
+        self.assertTrue(all(n == (0.0, 0.0, 1.0) for n in floor.normals))
+        us, vs = zip(*floor.uvs)
+        self.assertEqual((max(us) - min(us), max(vs) - min(vs)), (3.0, 2.0))  # 6 x 4 m at 2 m
+        self.assertEqual([m.txd for m in walls.shell_models(p)], ["v_int_24", ""])
 
     def test_moving_and_flipping_the_box_keeps_the_shape(self):
         _, r = cut_corner()
@@ -451,6 +520,18 @@ class CodeWalkerConverts(unittest.TestCase):
             names = cwconvert.convert(files, d, cwconvert.find_codewalker())
             self.assertEqual(sorted(names), ["test_mlo.ybn", "test_mlo_exterior.ydr", "test_mlo_preview.ybn",
                                              "test_mlo_room1.ydr", "test_mlo_room2.ydr", "test_mlo_walls.ytyp"])
+
+    def test_game_textures_convert(self):
+        p, shop, back = two_rooms()
+        shop.floor_tex = {"txd": "v_int_24", "name": "floor", "size": 1.0}
+        shop.walls_tex = {"txd": "v_int_9", "name": "tiles", "size": 1.0}
+        back.walls_tex = {"txd": "v_int_9", "name": "tiles", "size": 1.0}  # nothing embedded
+        back.floor_tex = back.ceiling_tex = back.walls_tex
+        with tempfile.TemporaryDirectory() as d:
+            files = walls.write_xml(p, os.path.join(d, "xml"))
+            names = cwconvert.convert(files, d, cwconvert.find_codewalker())
+            self.assertIn("test_mlo_room1_2.ydr", names)
+            self.assertIn("test_mlo_room2.ydr", names)
 
 
 if __name__ == "__main__":

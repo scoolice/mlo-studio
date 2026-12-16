@@ -16,7 +16,7 @@ from .canvas import PlanCanvas
 from .elevation import ElevationCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
-from . import cwconvert, cwview, meshgen, setup_check, walls
+from . import cwconvert, cwview, meshgen, setup_check, texpicker, walls
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO, NAME_RE
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
 from .history import History
@@ -75,6 +75,9 @@ class PropsPanel(ttk.Frame):
                 ("Timecycle", "timecycle", "combo_free", TIMECYCLE_EXAMPLES),
                 ("Floor level", "floor_id", "int", None),
                 ("Build walls, floor and ceiling", "make_walls", "bool", None),
+                ("Walls texture", "walls_tex", "texture", None),
+                ("Floor texture", "floor_tex", "texture", None),
+                ("Ceiling texture", "ceiling_tex", "texture", None),
                 ("Flags (advanced)", "flags", "int", None),
             ]
         if isinstance(obj, Portal):
@@ -131,6 +134,7 @@ class PropsPanel(ttk.Frame):
             ("LOD distance", "lod_dist", "float", None),
             ("Assets folder", "assets_folder", "folder", None),
             ("Wall thickness (m)", "wall_thickness", "float", None),
+            ("Outside texture", "exterior_tex", "texture", None),
         ]
 
     def show(self, obj):
@@ -236,6 +240,11 @@ class PropsPanel(ttk.Frame):
             cb.bind("<<ComboboxSelected>>", lambda e: self._apply(attr, kind))
             cb.bind("<Return>", lambda e: self._apply(attr, kind))
             cb.bind("<FocusOut>", lambda e: self._apply(attr, kind))
+        elif kind == "texture":  # a game texture, chosen in the picker
+            v = tk.StringVar()
+            ttk.Label(self, textvariable=v, wraplength=180).grid(row=row, column=1, sticky="w")
+            ttk.Button(self, text="...", width=3,
+                       command=lambda: self._choose_texture(attr)).grid(row=row, column=2)
         else:
             v = tk.StringVar()
             ent = ttk.Entry(self, textvariable=v)
@@ -279,6 +288,9 @@ class PropsPanel(ttk.Frame):
         t = self._target()
         for attr, (v, kind, extra) in self.vars.items():
             val = self._get(t, attr)
+            if kind == "texture":
+                v.set(texpicker.describe(val))
+                continue
             if val is None:  # e.g. a wall's door position, just after the door went
                 v.set("")
                 continue
@@ -302,6 +314,8 @@ class PropsPanel(ttk.Frame):
     def _apply(self, attr, kind, extra=None):
         t = self._target()
         v = self.vars[attr][0]
+        if kind == "texture":
+            return  # changed only through the picker
         if kind not in ("bool", "choice") and v.get() == self.shown.get(attr):
             return  # nothing typed: leaving a field must not change anything
         try:
@@ -337,6 +351,18 @@ class PropsPanel(ttk.Frame):
         if d:
             self.vars[attr][0].set(d)
             self._apply(attr, "folder")
+
+    def _choose_texture(self, attr):
+        t = self._target()
+        what = {"walls_tex": "walls", "floor_tex": "floor", "ceiling_tex": "ceiling",
+                "exterior_tex": "outside walls"}[attr]
+        where = f"{t.name}'s {what}" if isinstance(t, Room) else f"the {what}"
+        got = texpicker.choose(self.app, getattr(t, attr), title=f"Texture for {where}")
+        if got is None or got[0] == getattr(t, attr):
+            return
+        setattr(t, attr, got[0])
+        self.app.changed()
+        self.refresh_values()
 
     def _redetect(self):
         self.app.project.detect_portal_rooms(self.obj)

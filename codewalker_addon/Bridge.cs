@@ -41,6 +41,14 @@
 //       Wait for a click in the 3D view, then write the world point under it
 //       (the ground or a building) to `file` as "x y z". Without a file,
 //       stop waiting.
+//   ytds <tab> file
+//       Write the game's texture dictionaries to `file`, one per line:
+//       "name <tab> path in the game's archives" (name without .ytd).
+//   textures <tab> txd <tab> folder
+//       Write a small preview (.png) of each texture in that dictionary to
+//       `folder`, then index.txt there, a line per texture: "name <tab>
+//       width <tab> height <tab> preview file". index.txt comes last, so
+//       once it's there the previews are done.
 //   quit
 //       Close CodeWalker without asking to save what MLO Studio loaded.
 //
@@ -268,6 +276,12 @@ namespace MloStudio.CodeWalker
                     wf.ShowSubtitle(pickReply != null
                         ? "Click the spot for your interior (on the ground or a building)." : "", 30f);
                     break;
+                case "ytds":
+                    WriteYtds(f[1]);
+                    break;
+                case "textures":
+                    WriteTextures(f[1], f[2]);
+                    break;
                 case "quit":
                     // CodeWalker asks "Are you sure you want to quit?" while any
                     // project is open. Ours is only MLO Studio's copy, so close it
@@ -398,14 +412,85 @@ namespace MloStudio.CodeWalker
             if (userInterior || selectReply == null) return;  // nothing for MLO Studio to select
             try
             {
-                var tmp = selectReply + ".tmp";
-                File.WriteAllText(tmp, key);
-                if (File.Exists(selectReply)) File.Delete(selectReply);
-                File.Move(tmp, selectReply);
+                WriteWhole(selectReply, key);
             }
             catch (Exception ex)
             {
                 Program.Log("watch: " + ex.Message);
+            }
+        }
+
+        // Written to a temporary file, then renamed: MLO Studio never reads half.
+        static void WriteWhole(string file, string text)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            var tmp = file + ".tmp";
+            File.WriteAllText(tmp, text);
+            if (File.Exists(file)) File.Delete(file);
+            File.Move(tmp, file);
+        }
+
+        // For MLO Studio's texture picker.
+        void WriteYtds(string file)
+        {
+            var sb = new StringBuilder();
+            foreach (var e in wf.GameFileCache.YtdDict.Values)
+                sb.Append(Path.GetFileNameWithoutExtension(e.Name)).Append('\t').Append(e.Path).Append('\n');
+            WriteWhole(file, sb.ToString());
+        }
+
+        const int PreviewSize = 96;
+
+        void WriteTextures(string txd, string folder)
+        {
+            var cache = wf.GameFileCache;
+            var entry = cache.GetYtdEntry(CW.GameFiles.JenkHash.GenHash(txd.ToLowerInvariant()));
+            var ytd = entry != null ? cache.RpfMan.GetFile<CW.GameFiles.YtdFile>(entry) : null;
+            var sb = new StringBuilder();
+            Directory.CreateDirectory(folder);
+            int n = 0;
+            foreach (var tex in ytd?.TextureDict?.Textures?.data_items ?? new CW.GameFiles.Texture[0])
+            {
+                if (tex?.Name == null) continue;
+                var png = $"{n++}.png";  // texture names needn't be valid file names
+                try
+                {
+                    SavePreview(tex, Path.Combine(folder, png));
+                }
+                catch (Exception ex)
+                {
+                    Program.Log($"preview of {txd}/{tex.Name}: {ex.Message}");
+                    png = "";
+                }
+                sb.Append($"{tex.Name}\t{tex.Width}\t{tex.Height}\t{png}\n");
+            }
+            WriteWhole(Path.Combine(folder, "index.txt"), sb.ToString());
+        }
+
+        // The texture at most PreviewSize across, from its smallest mip that's
+        // still bigger. Alpha left out: in GTA it's often not see-through-ness.
+        static void SavePreview(CW.GameFiles.Texture tex, string path)
+        {
+            int mip = 0;
+            while (mip < tex.Levels - 1 && Math.Max(tex.Width >> (mip + 1), tex.Height >> (mip + 1)) >= PreviewSize) mip++;
+            int w = Math.Max(1, tex.Width >> mip), h = Math.Max(1, tex.Height >> mip);
+            var px = CW.Utils.DDSIO.GetPixels(tex, mip);
+            var fmt = System.Drawing.Imaging.PixelFormat.Format32bppRgb;
+            using (var full = new System.Drawing.Bitmap(w, h, fmt))
+            {
+                var data = full.LockBits(new System.Drawing.Rectangle(0, 0, w, h),
+                                         System.Drawing.Imaging.ImageLockMode.WriteOnly, fmt);
+                System.Runtime.InteropServices.Marshal.Copy(px, 0, data.Scan0, Math.Min(px.Length, data.Stride * h));
+                full.UnlockBits(data);
+                float s = Math.Min(1f, PreviewSize / (float)Math.Max(w, h));
+                int tw = Math.Max(1, (int)Math.Round(w * s)), th = Math.Max(1, (int)Math.Round(h * s));
+                using (var thumb = new System.Drawing.Bitmap(tw, th, fmt))
+                using (var g = System.Drawing.Graphics.FromImage(thumb))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(full, 0, 0, tw, th);
+                    thumb.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                }
             }
         }
 

@@ -132,6 +132,38 @@ class Pick(unittest.TestCase):
             self.assertFalse(cwview.start_pick(self.path))
 
 
+class GameTextures(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = tmp.name
+
+    def test_ytds(self):
+        with mock.patch.object(cwview, "send", return_value=True) as send:
+            self.assertTrue(cwview.request_ytds(self.cache))
+        send.assert_called_once_with(["ytds", cwview.ytds_file(self.cache)])
+        self.assertIsNone(cwview.read_ytds(self.cache))  # not answered yet
+        with open(cwview.ytds_file(self.cache), "w", encoding="utf-8") as fh:
+            fh.write("V_Int_24\tx64i.rpf\\levels\\gta5\\interiors\\v_int_24.rpf\\v_int_24.ytd\n"
+                     "aaa\tx64a.rpf\\aaa.ytd\nv_int_24\tsomewhere\\else\n"
+                     "v_int_24+hidr\tx64h.rpf\\v_int_24+hidr.ytd\n")
+        ytds = cwview.read_ytds(self.cache)
+        self.assertEqual([n for n, _ in ytds], ["aaa", "v_int_24"])  # sorted, once each
+        self.assertIn("interiors", ytds[1][1])
+
+    def test_textures(self):
+        with mock.patch.object(cwview, "send", return_value=True) as send:
+            cwview.request_textures("V_Int_24", self.cache)
+        folder = cwview.previews_folder("v_int_24", self.cache)
+        send.assert_called_once_with(["textures", "v_int_24", folder])
+        self.assertIsNone(cwview.read_textures("v_int_24", self.cache))
+        os.makedirs(folder)
+        with open(os.path.join(folder, "index.txt"), "w", encoding="utf-8") as fh:
+            fh.write("v_24_floor\t512\t256\t0.png\nbroken\t64\t64\t\n")
+        self.assertEqual(cwview.read_textures("v_int_24", self.cache),
+                         [("v_24_floor", 512, 256, os.path.join(folder, "0.png")), ("broken", 64, 64, "")])
+
+
 class SelectionBothWays(unittest.TestCase):
     """The 3D view numbers entities as the .ytyp does: placed walls and
     entity-set props aren't there, room shells come after the props."""

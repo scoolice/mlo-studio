@@ -19,8 +19,11 @@ Doors and windows are openings (Project.openings) in either kind of wall.
 
 From them this writes, as CodeWalker XML:
 
-  * a model per room shell and the exterior (.ydr.xml, with its texture as
-    a .dds),
+  * a model per room shell and the exterior (.ydr.xml, with MLO Studio's
+    plaster as a .dds). Each surface (a room's walls, floor and ceiling, and
+    the outside) can use a game texture instead (Room.walls_tex...). A model
+    can only look in one game texture dictionary, so a shell using two gets a
+    second model (<shell>_2) for the other's surfaces,
   * <interior>_walls.ytyp.xml defining those models as archetypes,
   * the interior's collision (<interior>.ybn.xml, linked by the MLO's
     physicsDictionary), built from where everything is now, so it follows
@@ -41,6 +44,8 @@ from . import meshgen
 from .model import LIMBO, Entity, Opening, Project
 
 TEXTURE = "mlos_plaster"
+PLASTER = ("", TEXTURE, 1.0)  # a surface: (game texture dictionary, texture, metres per repeat)
+SURFACES = ("walls", "floor", "ceiling")
 LOD_DIST = 100.0
 SLAB = 0.1      # collision thickness under floors and over ceilings
 ON_LINE = 0.01  # how far off a wall's middle a portal may be and still cut it
@@ -439,12 +444,54 @@ def _room_at(p: Project, pt):
     return None
 
 
-def shell_meshes(p: Project) -> dict:
-    """room id (LIMBO for the outside) -> Mesh of what is seen from there."""
+def surface(tex) -> tuple:
+    """A texture choice (Room.walls_tex...) as (txd, texture, size): a game
+    texture, or MLO Studio's plaster, at `size` metres per repeat."""
+    size = 1.0
+    if tex:
+        try:
+            size = max(float(tex.get("size") or 1.0), 0.01)
+        except (TypeError, ValueError):
+            pass
+        if tex.get("txd") and tex.get("name"):
+            return (tex["txd"].lower(), tex["name"], size)
+    return ("", TEXTURE, size)
+
+
+def surface_of(p: Project, key: str, kind: str) -> tuple:
+    """The surface of a room's (key: its id) walls, floor or ceiling, or of
+    everything outside (LIMBO)."""
+    if key == LIMBO:
+        return surface(p.exterior_tex)
+    r = p.room_by_id(key)
+    return surface(getattr(r, f"{kind}_tex") if r else None)
+
+
+def shell_parts(p: Project) -> dict:
+    """room id (LIMBO for the outside) -> {surface: Mesh} of what is seen
+    from there, with each surface's UVs at its size."""
     out: dict = {}
 
-    def add(key, corners, normal, uvs):
-        out.setdefault(key, meshgen.Mesh()).quad(list(corners), normal, list(uvs))
+    def add(key, corners, normal, uvs, kind="walls"):
+        s = surface_of(p, key, kind)
+        m = out.setdefault(key, {}).setdefault(s, meshgen.Mesh())
+        m.quad(list(corners), normal, [(u / s[2], v / s[2]) for u, v in uvs])
+
+    def face(key, kind, *args):
+        m = meshgen.Mesh()
+        meshgen._face(m, *args)
+        for corners, normal, uvs in m.quads():
+            add(key, corners, normal, uvs, kind)
+
+    def polygon(key, kind, pts, z, up):
+        """A flat polygon (meshgen.flat_polygon), on that surface at its size."""
+        s = surface_of(p, key, kind)
+        m = out.setdefault(key, {}).setdefault(s, meshgen.Mesh())
+        tmp = meshgen.Mesh()
+        meshgen.flat_polygon(tmp, pts, z, up)
+        for i in range(0, len(tmp.positions), 3):
+            m.tri(tmp.positions[i:i + 3], tmp.normals[i],
+                  [(u / s[2], v / s[2]) for u, v in tmp.uvs[i:i + 3]])
 
     for piece in room_pieces(p) + placed_pieces(p):
         for corners, normal, uvs in piece.slab.mesh(bottom=True).quads():
@@ -466,27 +513,51 @@ def shell_meshes(p: Project) -> dict:
         for z, up in ((j.z2, True), (j.z1, False)):
             r = _room_at(p, (*_centre(j.corners), z + (0.02 if up else -0.02)))
             if r is None or not r.make_walls:
-                meshgen.flat_polygon(out.setdefault(r.id if r else LIMBO, meshgen.Mesh()), j.corners, z, up)
+                polygon(r.id if r else LIMBO, "walls", j.corners, z, up)
     rooms = walled_rooms(p)
     for r in rooms:
         (x1, y1, z1), (x2, y2, z2) = r.bounds()
         if r.shaped:
-            _shaped_floor_and_roof(p, r, out, rooms)
+            _shaped_floor_and_roof(p, r, polygon, rooms)
             continue
-        m = out.setdefault(r.id, meshgen.Mesh())
-        meshgen._face(m, 2, 1, z1, x1, x2, y1, y2)    # floor
-        meshgen._face(m, 2, -1, z2, x1, x2, y1, y2)   # ceiling
+        face(r.id, "floor", 2, 1, z1, x1, x2, y1, y2)
+        face(r.id, "ceiling", 2, -1, z2, x1, x2, y1, y2)
         # From outside: the underside and the roof, up to the walls (whose own
         # bottoms and tops cover the rest), unless another walled room sits
         # right there (its own floor or ceiling is in that place).
         t = p.wall_thickness / 2
-        ext = out.setdefault(LIMBO, meshgen.Mesh())
         if not _stacked(rooms, r, below=True):
-            meshgen._face(ext, 2, -1, z1, x1 + t, x2 - t, y1 + t, y2 - t)
+            face(LIMBO, "walls", 2, -1, z1, x1 + t, x2 - t, y1 + t, y2 - t)
         if not _stacked(rooms, r, below=False):
-            meshgen._face(ext, 2, 1, z2, x1 + t, x2 - t, y1 + t, y2 - t)
+            face(LIMBO, "walls", 2, 1, z2, x1 + t, x2 - t, y1 + t, y2 - t)
     order = [r.id for r in p.rooms] + [LIMBO]  # rooms in their order, then the outside
-    return {k: out[k] for k in order if k in out and out[k].positions}
+    return {k: out[k] for k in order if k in out}
+
+
+def shell_meshes(p: Project) -> dict:
+    """room id (LIMBO for the outside) -> Mesh of what is seen from there."""
+    return {k: meshgen.joined(parts.values()) for k, parts in shell_parts(p).items()}
+
+
+@dataclass
+class ShellModel:
+    name: str
+    key: str      # the room's id, or LIMBO
+    txd: str      # the game texture dictionary its archetype names, "" for none
+    parts: dict   # surface -> Mesh
+
+
+def shell_models(p: Project) -> list[ShellModel]:
+    """The models write_xml makes: a shell's, plus one per extra game
+    texture dictionary it uses (plaster goes in the first)."""
+    out = []
+    for key, parts in shell_parts(p).items():
+        txds = sorted({s[0] for s in parts if s[0]}) or [""]
+        base = shell_name(p, key)
+        for i, txd in enumerate(txds):
+            mine = {s: m for s, m in parts.items() if s[0] == txd or (i == 0 and not s[0])}
+            out.append(ShellModel(base if i == 0 else f"{base}_{i + 1}", key, txd, mine))
+    return out
 
 
 def _centre(pts):
@@ -506,20 +577,19 @@ def offset_outline(pts, d: float) -> list:
     return out
 
 
-def _shaped_floor_and_roof(p: Project, r, out: dict, rooms) -> None:
+def _shaped_floor_and_roof(p: Project, r, polygon, rooms) -> None:
     """A shaped room's floor and ceiling, and from outside its underside and
-    roof inside the walls (as for a plain room)."""
+    roof inside the walls (as for a plain room). `polygon(key, kind, pts, z,
+    up)` adds one on a surface (shell_parts)."""
     (_, _, z1), (_, _, z2) = r.bounds()
     pts = r.corners()
-    m = out.setdefault(r.id, meshgen.Mesh())
-    meshgen.flat_polygon(m, pts, z1, up=True)
-    meshgen.flat_polygon(m, pts, z2, up=False)
+    polygon(r.id, "floor", pts, z1, True)
+    polygon(r.id, "ceiling", pts, z2, False)
     inner = offset_outline(pts, -p.wall_thickness / 2)
-    ext = out.setdefault(LIMBO, meshgen.Mesh())
     if not _stacked(rooms, r, below=True):
-        meshgen.flat_polygon(ext, inner, z1, up=False)
+        polygon(LIMBO, "walls", inner, z1, False)
     if not _stacked(rooms, r, below=False):
-        meshgen.flat_polygon(ext, inner, z2, up=True)
+        polygon(LIMBO, "walls", inner, z2, True)
 
 
 def _stacked(rooms, r, below: bool) -> bool:
@@ -546,9 +616,8 @@ def shell_name(p: Project, key: str) -> str:
 def shell_entities(p: Project) -> list:
     """The entities that place the room shells, at the interior's origin, each
     in its room (the exterior in limbo). Added when the .ytyp is written."""
-    return [Entity(shell_name(p, key), 0.0, 0.0, 0.0, lod_dist=p.lod_dist, room=key,
-                   id=f"shell:{shell_name(p, key)}")
-            for key in shell_meshes(p)]
+    return [Entity(m.name, 0.0, 0.0, 0.0, lod_dist=p.lod_dist, room=m.key, id=f"shell:{m.name}")
+            for m in shell_models(p)]
 
 
 # ------------------------------------------------------------------ files
@@ -559,7 +628,7 @@ def has_walls(p: Project) -> bool:
 def model_names(p: Project) -> list[str]:
     """Every model write_xml makes: the room shells and the exterior (placed
     walls are built into them)."""
-    return [shell_name(p, key) for key in shell_meshes(p)]
+    return [m.name for m in shell_models(p)]
 
 
 def collision_name(p: Project) -> str:
@@ -614,13 +683,14 @@ def write_xml(p: Project, xml_dir: str, preview: bool = False) -> list[str]:
     """Writes the generated files into xml_dir. Returns the XML paths in
     CodeWalker's load order (models, collisions, archetypes); none without
     walls. The textures go next to them, where conversion looks."""
-    models = {shell_name(p, key): m for key, m in shell_meshes(p).items()}
+    models = shell_models(p)
     if not models:
         return []
     os.makedirs(xml_dir, exist_ok=True)
     with open(os.path.join(xml_dir, TEXTURE + ".dds"), "wb") as fh:
         fh.write(meshgen.plaster_dds())
-    files = [(f"{name}.ydr", meshgen.ydr_xml(name, m, TEXTURE)) for name, m in models.items()]
+    files = [(f"{m.name}.ydr", meshgen.ydr_xml(m.name, [(mesh, s[1], not s[0]) for s, mesh in m.parts.items()]))
+             for m in models]
     boxes, tris = collision_boxes(p), collision_triangles(p)
     if boxes or tris:
         files.append((f"{collision_name(p)}.ybn", meshgen.ybn_xml(boxes, triangles=tris)))
@@ -628,7 +698,7 @@ def write_xml(p: Project, xml_dir: str, preview: bool = False) -> list[str]:
             files.append((f"{p.name}_preview.ybn", meshgen.ybn_xml(
                 collision_boxes(p, world=True), triangles=collision_triangles(p, world=True))))
     files.append((f"{ytyp_name(p)}.ytyp", meshgen.archetype_ytyp_xml(
-        ytyp_name(p), [(name, m, LOD_DIST) for name, m in models.items()])))
+        ytyp_name(p), [(m.name, meshgen.joined(m.parts.values()), LOD_DIST, m.txd) for m in models])))
     paths = []
     for fn, text in files:
         paths.append(os.path.join(xml_dir, fn + ".xml"))
