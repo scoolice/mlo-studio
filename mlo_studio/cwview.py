@@ -416,3 +416,45 @@ def embedded_window(host: int) -> int:
     user32.GetWindow.restype = ctypes.c_void_p
     user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
     return user32.GetWindow(host, 5) or 0  # GW_CHILD
+
+
+def _user32():
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    return user32
+
+
+def window_in_front(window: int) -> bool:
+    """True if the top-level window holding `window` is the one in front
+    (the one Windows sends the keys to)."""
+    if os.name != "nt" or not window:
+        return False
+    user32 = _user32()
+    top = user32.GetAncestor(window, 2)  # GA_ROOT
+    return bool(top) and top == user32.GetForegroundWindow()
+
+
+def pointer_over_own_window() -> bool:
+    """True if the mouse pointer is over a window of this program (not
+    CodeWalker's 3D view or tools panel, which belong to the add-on)."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32 = _user32()
+    point = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return False
+    window = user32.WindowFromPoint(point)
+    if not window:
+        return False
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+    return pid.value == os.getpid()

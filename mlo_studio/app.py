@@ -694,6 +694,29 @@ class App(tk.Tk):
         self.bind_all("<F1>", lambda e: self.show_guide())
         self.bind_all("<F5>", lambda e: self.view_in_codewalker())
         self.bind_all("<Key>", self._on_key)
+        # After a click in the 3D pane the keyboard belongs to CodeWalker
+        # (another program). Coming back over MLO Studio, or clicking in it,
+        # takes the keys back. Inside the 3D pane CodeWalker keeps them, so
+        # moving around with WASD still works.
+        self.bind_all("<Enter>", lambda e: self._take_keys_back(e, hovering=True), add="+")
+        self.bind_all("<ButtonPress>", self._take_keys_back, add="+")
+
+    def _take_keys_back(self, ev, hovering=False):
+        """Gives the keyboard back to MLO Studio if CodeWalker's pane has it."""
+        try:
+            if self.tk.call("focus"):
+                return  # MLO Studio has the keys already
+            widget = str(ev.widget)
+            if not cwview.window_in_front(self.tk.getint(self.tk.call("winfo", "id", widget))):
+                return  # another program is in front: hovering must not pull MLO Studio forward
+            if hovering and not cwview.pointer_over_own_window():
+                return  # not really over MLO Studio
+            # The widget MLO Studio would give the keys to (a box just
+            # clicked into asks for them), or else the window itself.
+            top = self.tk.call("winfo", "toplevel", widget)
+            self.tk.call("focus", "-force", self.tk.call("focus", "-lastfor", top) or top)
+        except (tk.TclError, ValueError, OSError):
+            pass  # a widget that has just gone: nothing to do
 
     def _typing(self):
         w = self.focus_get()

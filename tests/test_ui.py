@@ -587,5 +587,52 @@ class ShapedRoomInUi(unittest.TestCase):
         self.assertEqual(self.app.project.rooms[0].bounds(), ((0, 0, 0), (6, 4, 3)))
 
 
+@unittest.skipUnless(HAVE_TK, "no display")
+class KeysBackFromThe3DView(unittest.TestCase):
+    """After a click in CodeWalker's pane (another program) the keyboard is
+    CodeWalker's; coming back to MLO Studio must take it back."""
+
+    class FakeTk:
+        def __init__(self, focus):
+            self.focus, self.calls = focus, []
+
+        def call(self, *args):
+            self.calls.append(args)
+            if args == ("focus",):
+                return self.focus
+            if args[:2] == ("winfo", "id"):
+                return "0x1234"
+            if args[:2] == ("winfo", "toplevel"):
+                return "."
+            if args[:2] == ("focus", "-lastfor"):
+                return ".props.box"
+            return ""
+
+        getint = staticmethod(lambda v: int(v, 0))
+
+    def run_take(self, focus="", in_front=True, pointer_ours=True, hovering=False):
+        from mlo_studio import app as A
+        fake = SimpleNamespace(tk=self.FakeTk(focus))
+        with mock.patch.object(A.cwview, "window_in_front", return_value=in_front), \
+                mock.patch.object(A.cwview, "pointer_over_own_window", return_value=pointer_ours):
+            A.App._take_keys_back(fake, SimpleNamespace(widget=".props.button"), hovering=hovering)
+        return ("focus", "-force", ".props.box") in fake.tk.calls
+
+    def test_click_takes_the_keys_back(self):
+        self.assertTrue(self.run_take())
+
+    def test_hover_over_mlo_studio_takes_them_back(self):
+        self.assertTrue(self.run_take(hovering=True))
+
+    def test_left_alone_when_mlo_studio_has_them(self):
+        self.assertFalse(self.run_take(focus=".canvas"))
+
+    def test_never_pulls_mlo_studio_in_front_of_another_program(self):
+        self.assertFalse(self.run_take(in_front=False, hovering=True))
+
+    def test_hover_not_really_over_mlo_studio(self):
+        self.assertFalse(self.run_take(pointer_ours=False, hovering=True))
+
+
 if __name__ == "__main__":
     unittest.main()

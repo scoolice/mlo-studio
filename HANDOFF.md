@@ -267,11 +267,24 @@ Built and working:
     room's box sits on its walls, so it was hidden. While a room or portal is
     selected the add-on switches CodeWalker to its "Mlo Instance" mode
     (draws through walls) and puts the user's mode back after.
-  - **Known bug (seen Dec 15):** after using the 3D pane, the Delete key
-    goes to CodeWalker, and the next click on a button in the side panel
-    (Delete, the texture "...", Build resource) often does nothing. The menus
-    work (Edit > Delete). Canvases take the focus back with `focus_force` on
-    click; the side panel and toolbar don't. Not fixed.
+  - **Keys after the 3D pane** (bug seen Dec 15, fixed Dec 15): a click in
+    the 3D pane gives the keyboard focus to CodeWalker (its hidden `<<`
+    button), so Delete and the tool keys went there, not to `App._on_key`.
+    `App._take_keys_back` (bound to `<Enter>` and `<ButtonPress>` with
+    `bind_all`) does `focus -force` back to MLO Studio when Tk has no focus.
+    It does nothing when another program is in front
+    (`cwview.window_in_front`), and for `<Enter>` only when the pointer is
+    really over one of MLO Studio's own windows
+    (`cwview.pointer_over_own_window`). Inside the 3D pane Tk gets no events,
+    so WASD still goes to CodeWalker. Checked live: click in 3D, hold W
+    (camera moves, Tk sees no key), click the side panel, Delete reaches
+    `_on_key`.
+  - Testing gotcha: under computer-use full-screen control, a Chrome overlay
+    covers the screen. Tk gets no hover events, and every ttk button click
+    gets a Leave between press and release, so the button never acts, even
+    when Tk has the focus. The "next button click does nothing" part of the
+    Dec 15 report looked like this; it couldn't be checked with a real mouse
+    here. If it happens with a real mouse, look at that again.
   - Not checked yet: the `quit` path's log, the
     taskbar button that flashes for about 1 s at start, and the laptop's
     display scaling (cross-process child windows can misbehave when the two
