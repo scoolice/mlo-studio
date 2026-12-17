@@ -12,9 +12,9 @@ import math
 import tkinter as tk
 
 from . import buildings, walls
-from .canvas import (AREA, AXIS, BG, BUILDING, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL_EXT, PORTAL_INT,
-                     ROOM_COLORS, SEL, WALL_EDGE, WALL_FILL, _blend)
-from .model import Entity, Opening, Portal, Room, TextureArea
+from .canvas import (AXIS, BG, BUILDING, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL_EXT, PORTAL_INT,
+                     ROOM_COLORS, SEL, WALL_EDGE, WALL_FILL, _blend, _in_hull, box_areas)
+from .model import BoxArea, Entity, Opening, Portal, Room
 
 # Seen from: its sideways axis, which way that axis runs across the screen
 # (-1: mirrored, as seen from the other side), and the axes' label.
@@ -137,6 +137,7 @@ class ElevationCanvas(tk.Canvas):
                 self.create_rectangle(*a, *b, outline=SEL if bld is sel else BUILDING, dash=(4, 4))
                 self.create_text(a[0] + 4, a[1] - 3, text=bld.name, anchor="sw",
                                  fill=SEL if bld is sel else BUILDING, font=("Segoe UI", 8))
+            self._draw_building_edges(bld)
 
         # Rooms overlap a lot from the side: all fills first, then outlines.
         boxes = []
@@ -158,17 +159,17 @@ class ElevationCanvas(tk.Canvas):
             self.create_rectangle(*self.v2s(min(hs), z2), *self.v2s(max(hs), z1),
                                   fill=_blend(WALL_FILL, BG, 0.5), outline="")
         for e in self._entities():  # wall types, seen from this side
-            for h1, h2, z1, z2 in self._wall_spans(e):
-                self.create_rectangle(*self.v2s(h1, z2), *self.v2s(h2, z1), fill=WALL_FILL,
-                                      outline=SEL if e is sel else WALL_EDGE)
+            for shape in self._wall_shapes(e):
+                self.create_polygon(*[v for h, z in shape for v in self.v2s(h, z)], fill=WALL_FILL,
+                                    outline=SEL if e is sel else WALL_EDGE)
 
-        for n, ar in enumerate(p.texture_areas, 1):  # parts of surfaces with their own texture
+        for ar, label, col in box_areas(p):  # texture areas, move boxes
             h1, h2, z1, z2 = self._span(ar)
             a, b = self.v2s(h1, z2), self.v2s(h2, z1)
-            col = SEL if ar is sel else AREA
+            col = SEL if ar is sel else col
             self.create_rectangle(*a, *b, outline=col, width=2 if ar is sel else 1, dash=(3, 3))
             if self.scale >= 14:
-                self.create_text(a[0] + 4, b[1] - 3, text=f"T{n}", anchor="sw", fill=col,
+                self.create_text(a[0] + 4, b[1] - 3, text=label.split()[0], anchor="sw", fill=col,
                                  font=("Segoe UI", 8, "bold"))
 
         for o in self.project.openings:  # holes in the walls (doorways, windows)
@@ -223,17 +224,15 @@ class ElevationCanvas(tk.Canvas):
         self.create_text(w - 10, self.label_top, text=self.label, anchor="ne", fill="#8b929e",
                          font=("Segoe UI", 10, "bold"))
 
-    def _wall_spans(self, e):
-        """A placed wall's solid parts as (h1, h2, z1, z2) in this view; [] for
-        an ordinary prop."""
+    def _wall_shapes(self, e):
+        """A placed wall's solid parts as seen in this view: each the outline
+        [(h, z)...] (counter-clockwise) of its box, which is a rectangle
+        unless the wall is turned over. [] for an ordinary prop."""
         wall = walls.wall_of(self.project, e)
         if wall is None:
             return []
-        out = []
-        for corners, z1, z2, _ in walls.footprints(self.project, e, wall):
-            hs = [self.h(x, y) for x, y in corners]
-            out.append((min(hs), max(hs), z1, z2))
-        return out
+        return [walls.convex_hull([(self.h(x, y), z) for x, y, z in box])
+                for *_, box in walls.footprints(self.project, e, wall)]
 
     # ---------------------------------------------------------- resize handles
     def _face_on(self, pt) -> bool:
@@ -250,7 +249,7 @@ class ElevationCanvas(tk.Canvas):
         if getattr(obj, "locked", False):
             return []
         if (isinstance(obj, Room) and obj in self._rooms()
-                or isinstance(obj, TextureArea) and obj in self.project.texture_areas):
+                or isinstance(obj, BoxArea) and any(obj is a for a, _, _ in box_areas(self.project))):
             h1, h2, z1, z2 = self._span(obj)
             corners = [(h1, z1, 1, 1), (h2, z1, 2, 1), (h2, z2, 2, 2), (h1, z2, 1, 2)]
         elif (isinstance(obj, Portal) and obj in self._portals()
@@ -279,13 +278,50 @@ class ElevationCanvas(tk.Canvas):
             return
         a = "x" if self.axis == "x" else "y"
         value = self.sign * hv  # back to the local coordinate
-        if isinstance(obj, (Room, TextureArea)):  # normalized when the drag started: 1 is the low edge
+        if isinstance(obj, (Room, BoxArea)):  # normalized when the drag started: 1 is the low edge
             # Seen mirrored, the edge on the screen's left is the high one.
             setattr(obj, f"{a}{side if self.sign > 0 else 3 - side}", value)
         else:  # the portal's end on that side of the screen
             h1, h2 = self.sign * getattr(obj, f"{a}1"), self.sign * getattr(obj, f"{a}2")
             low = 1 if h1 <= h2 else 2
             setattr(obj, f"{a}{low if side == 1 else 3 - low}", value)
+
+    def _slice(self):
+        """The depth (along the view) the selection covers, a little wider:
+        the building's edges there are drawn bright, the rest faint, as the
+        building's front and back overlap from the side. None: all alike."""
+        obj = self.app.selection
+        d = "y" if self.axis == "x" else "x"
+        if isinstance(obj, BoxArea):
+            lo, hi = sorted((getattr(obj, d + "1"), getattr(obj, d + "2")))
+            return lo - 0.3, hi + 0.3
+        if isinstance(obj, Opening):
+            lo, hi = sorted((getattr(obj, d + "1"), getattr(obj, d + "2")))
+            return lo - obj.depth / 2 - 0.3, hi + obj.depth / 2 + 0.3
+        return None
+
+    def _draw_building_edges(self, bld):
+        """The game's building as its edges (buildings.model_edges): what's
+        in the selection's depth bright, the rest faint."""
+        edges = buildings.model_edges(self.project, bld)
+        if not edges:
+            return
+        cut = self._slice()
+        faint = _blend(BUILDING, BG, 0.22 if cut else 0.55)
+        bright = []
+        for a, b in edges:
+            if cut:
+                da, db = (a[1], b[1]) if self.axis == "x" else (a[0], b[0])
+                if cut[0] <= min(da, db) and max(da, db) <= cut[1]:
+                    bright.append((a, b))
+                    continue
+            p1, p2 = self.v2s(self.h(a[0], a[1]), a[2]), self.v2s(self.h(b[0], b[1]), b[2])
+            if abs(p1[0] - p2[0]) + abs(p1[1] - p2[1]) >= 1:
+                self.create_line(*p1, *p2, fill=faint)
+        for a, b in bright:  # on top
+            p1, p2 = self.v2s(self.h(a[0], a[1]), a[2]), self.v2s(self.h(b[0], b[1]), b[2])
+            if abs(p1[0] - p2[0]) + abs(p1[1] - p2[1]) >= 1:
+                self.create_line(*p1, *p2, fill=BUILDING)
 
     # ---------------------------------------------------------- hit testing
     def hit(self, sx, sy):
@@ -295,7 +331,7 @@ class ElevationCanvas(tk.Canvas):
             if math.hypot(self.h(e.x, e.y) - hv, e.z - zv) <= tol:
                 return e
         for e in reversed(self._entities()):
-            if any(h1 <= hv <= h2 and z1 <= zv <= z2 for h1, h2, z1, z2 in self._wall_spans(e)):
+            if any(_in_hull(hv, zv, shape) for shape in self._wall_shapes(e)):
                 return e
         here = []
         for pt in self._portals() + self.project.openings:
@@ -304,7 +340,7 @@ class ElevationCanvas(tk.Canvas):
                 here.append(pt)
         if here:  # a portal often covers an opening: keep the selected one (to drag it)
             return self.app.selection if self.app.selection in here else here[0]
-        for ar in reversed(self.project.texture_areas):  # by their edges, as in the top view
+        for ar, _, _ in reversed(box_areas(self.project)):  # by their edges, as in the top view
             h1, h2, z1, z2 = self._span(ar)
             near_side = (abs(hv - h1) <= tol or abs(hv - h2) <= tol) and z1 - tol <= zv <= z2 + tol
             near_end = (abs(zv - z1) <= tol or abs(zv - z2) <= tol) and h1 - tol <= hv <= h2 + tol
@@ -324,7 +360,7 @@ class ElevationCanvas(tk.Canvas):
         handle = self._handle_at(ev.x, ev.y)
         if handle:
             obj = self.app.selection
-            if isinstance(obj, (Room, TextureArea)):
+            if isinstance(obj, (Room, BoxArea)):
                 obj.normalize()
             self._drag = {"obj": obj, "handle": handle, "orig": _state(obj), "moved": False}
             return
@@ -370,7 +406,7 @@ class ElevationCanvas(tk.Canvas):
         if not d or not d["moved"]:
             return
         obj = d["obj"]
-        if isinstance(obj, (Room, TextureArea)):
+        if isinstance(obj, (Room, BoxArea)):
             obj.normalize()  # dragged past the opposite edge: still a proper box
         if isinstance(obj, (Portal, Opening)) and obj.z1 > obj.z2:
             obj.z1, obj.z2 = obj.z2, obj.z1

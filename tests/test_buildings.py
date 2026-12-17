@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mlo_studio import buildings as B, gamefiles  # noqa: E402
-from mlo_studio.model import Building, GameModel, Opening, Project  # noqa: E402
+from mlo_studio.model import Building, BuildingMove, GameModel, Opening, Project  # noqa: E402
 from mlo_studio.validate import validate_project  # noqa: E402
 
 
@@ -186,6 +186,146 @@ YBN = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+# The wall model with one shader, the way CodeWalker writes a ShaderGroup.
+SHADED = YDR.replace(" <DrawableModelsHigh>", """ <ShaderGroup>
+  <Shaders>
+   <Item>
+    <Name>default</Name>
+    <FileName>default.sps</FileName>
+    <RenderBucket value="0" />
+    <Parameters />
+   </Item>
+  </Shaders>
+ </ShaderGroup>
+ <DrawableModelsHigh>""")
+
+
+class PaintingModels(unittest.TestCase):
+    def test_lower_wall_painted(self):
+        low = box((-1, -0.3, -1), (5, 0.3, 1.0))  # the bottom metre of the wall
+        r = B.paint_model_xml(SHADED, [(low, "bricks", 1.0)], "wall")
+        self.assertEqual(r.notes, [])
+        self.assertEqual(r.textures, ["bricks"])
+        self.assertIn(FLOOR, r.text)                     # untouched part keeps its text
+        self.assertEqual(r.text.count("<RenderBucket "), 2)  # a shader for the paint
+        self.assertIn("<Name>bricks</Name>", r.text)
+        self.assertIn("<TextureDictionary>", r.text)     # embedded
+        geos = re.findall(r"<ShaderIndex value=\"(\d+)\"", r.text)
+        self.assertEqual(sorted(geos), ["0", "0", "1"])  # wall, floor, painted piece
+        tris = B.model_triangles(r.text)
+        wall = [t for t in tris if max(c[0] for c in t) < 10]
+        self.assertAlmostEqual(area(wall), 12, places=5)  # nothing lost or doubled
+
+    def test_whole_geometry_painted_goes(self):
+        all_wall = box((-1, -0.3, -1), (5, 0.3, 4))
+        r = B.paint_model_xml(SHADED, [(all_wall, "bricks", 1.0)], "wall")
+        geos = re.findall(r"<ShaderIndex value=\"(\d+)\"", r.text)
+        self.assertEqual(sorted(geos), ["0", "1"])        # floor, and the wall as bricks
+
+    def test_nothing_reached(self):
+        r = B.paint_model_xml(SHADED, [(box((50, 50, 50), (51, 51, 51)), "bricks", 1.0)])
+        self.assertEqual(r.text, SHADED)
+
+    def test_last_paint_on_top(self):
+        under = box((-1, -0.3, -1), (5, 0.3, 4))
+        over = box((-1, -0.3, -1), (2, 0.3, 4))
+        r = B.paint_model_xml(SHADED, [(under, "a", 1.0), (over, "b", 1.0)])
+        tris = B.model_triangles(r.text)
+        self.assertAlmostEqual(area([t for t in tris if max(c[0] for c in t) < 10]), 12, places=5)
+        self.assertEqual(r.text.count("<RenderBucket "), 3)
+
+
+# The wall model with its bounds, the way CodeWalker writes them: the
+# whole model's at the top, each part's after its shader number.
+BOUNDED = (YDR.replace(" <Name>wall</Name>\n", " <Name>wall</Name>\n"
+                       ' <BoundingSphereCenter x="2" y="0" z="1.5" />\n'
+                       ' <BoundingSphereRadius value="2.5" />\n'
+                       ' <BoundingBoxMin x="0" y="0" z="0" />\n'
+                       ' <BoundingBoxMax x="21" y="21" z="3" />\n')
+           .replace('<ShaderIndex value="0" />\n     <VertexBuffer>',
+                    '<ShaderIndex value="0" />\n     <BoundingBoxMin x="0" y="0" z="0" w="0" />\n'
+                    '     <BoundingBoxMax x="4" y="0" z="3" w="4" />\n     <VertexBuffer>', 1))
+TOP_EDGE = box((-1, -0.5, 2.5), (5, 0.5, 3.5))  # round the wall's top corners
+
+
+def rows(text, n=0):
+    data = re.findall(r"<Data>(.*?)</Data>", text, re.S)[n]
+    return [[float(x) for x in l.split()] for l in data.splitlines() if l.strip()]
+
+
+def wall_tris(text):
+    return [t for t in B.model_triangles(text) if max(c[0] for c in t) < 10]
+
+
+class MovingModels(unittest.TestCase):
+    def test_top_half_moves_as_one(self):
+        # The wall's top half (z 1.5..3) up 0.2 m; the band below it (0.3 m:
+        # never thinner than 1.5 x the move) stretches, the rest stays.
+        upper = box((-1, -0.5, 1.5), (5, 0.5, 3.5))
+        r = B.move_model_xml(BOUNDED, [(upper, (0, 0, 0.2), 0.3)], "wall")
+        self.assertEqual(r.notes, [])
+        zs = sorted({round(v[2], 6) for v in rows(r.text)})
+        self.assertEqual(zs, [0, 1.2, 1.7, 3.2])   # cut at 1.2 (band) and 1.5 (box), then moved
+        self.assertIn(FLOOR, r.text)
+        self.assertAlmostEqual(area(wall_tris(r.text)), 4 * 3.2, places=5)  # whole: no gap, no overlap
+        self.assertIn('<BoundingBoxMax x="4" y="0" z="3.2" w="4" />', r.text)  # the part's
+        self.assertIn('<BoundingBoxMax x="21" y="21" z="3.2" />', r.text)      # the model's
+        radius = float(re.search(r'<BoundingSphereRadius value="([^"]+)"', r.text).group(1))
+        self.assertGreaterEqual(radius, math.dist((2, 0, 1.5), (0, 0, 3.2)) - 1e-6)
+
+    def test_texture_follows(self):
+        upper = box((-1, -0.5, 1.5), (5, 0.5, 3.5))
+        r = B.move_model_xml(YDR, [(upper, (0, 0, 0.2), 0.3)])
+        for v in rows(r.text):  # the texture position is where the corner was
+            if v[2] > 1.6:
+                self.assertAlmostEqual(v[11], v[2] - 0.2, places=4)
+
+    def test_untouched_text_kept(self):
+        r = B.move_model_xml(BOUNDED, [(box((50, 50, 50), (51, 51, 51)), (0, 0, 1), 0.25)])
+        self.assertEqual((r.cut, r.text), (0, BOUNDED))
+
+    def test_spacing_kept(self):
+        r = B.move_model_xml(YDR, [(TOP_EDGE, (0, 0, 0.5), 0.75)])
+        line = [l for l in re.search(r"<Data>(.*?)</Data>", r.text, re.S).group(1).splitlines() if l.strip()][2]
+        self.assertEqual(line, "       4 0 3.5   0 -1 0   0 0 255 255   4 3")
+
+    def test_moves_add_up(self):
+        r = B.move_model_xml(YDR, [(TOP_EDGE, (0, 0, 0.5), 0.75), (TOP_EDGE, (0, 0, 0.25), 0.75)])
+        self.assertEqual(max(v[2] for v in rows(r.text)), 3.75)
+
+
+class Edges(unittest.TestCase):
+    def test_flat_face_has_no_diagonal(self):
+        quad = [((0, 0, 0), (4, 0, 0), (4, 0, 3)), ((4, 0, 3), (0, 0, 3), (0, 0, 0))]
+        self.assertEqual(len(B.feature_edges(quad)), 4)
+
+    def test_fold_shows(self):
+        wall = [((0, 0, 0), (4, 0, 0), (4, 0, 3))]
+        floor = [((0, 0, 0), (4, -2, 0), (4, 0, 0))]
+        edges = B.feature_edges(wall + floor)
+        self.assertIn(((0, 0, 0), (4, 0, 0)), edges)  # where they meet
+        self.assertEqual(len(edges), 5)
+
+
+class MovingCollision(unittest.TestCase):
+    def test_top_moves(self):
+        world = box((99, 199.5, 12.9), (105, 200.5, 13.5))  # the wall's top, in world space
+        r = B.move_collision_xml(YBN, [(world, (0, 0, 0.2), 0.3)])
+        self.assertGreater(r.cut, 0)
+        verts = re.search(r"<Vertices>(.*?)</Vertices>", r.text, re.S).group(1)
+        zs = [float(l.split(",")[2]) for l in verts.splitlines() if l.strip()]
+        self.assertEqual(zs[:8], [0, 0, 3.2, 3.2, 0, 0, 2.5, 2.5])  # the box below isn't reached
+        self.assertEqual(r.text.count("<VertexColours>"), 1)
+        colours = re.search(r"<VertexColours>(.*?)</VertexColours>", r.text, re.S).group(1)
+        self.assertEqual(len([l for l in colours.splitlines() if l.strip()]), len(zs))
+        self.assertIn("<Box ", r.text)
+        self.assertIn("<Capsule ", r.text)
+
+    def test_nothing_reached(self):
+        r = B.move_collision_xml(YBN, [(box((0, 0, 0), (1, 1, 1)), (0, 0, 1), 0.25)])
+        self.assertEqual((r.cut, r.text), (0, YBN))
+
+
 class CuttingCollision(unittest.TestCase):
     WORLD_DOOR = box((101.5, 199.7, 10.0), (102.5, 200.3, 12.0))  # in world space
 
@@ -358,6 +498,45 @@ class Writing(unittest.TestCase):
         out = os.path.join(self.tmp.name, "xml")
         paths, _ = B.write_xml(self.p, out, "unused", collisions=False, cache=self.cache)
         self.assertEqual([os.path.basename(x) for x in paths], ["wall.ydr.xml"])
+
+    def test_moves_without_openings(self):
+        self.p.openings = []
+        self.p.building_moves = [BuildingMove(-1, -0.5, 5, 0.5, 2.5, 3.5, dz=0.5)]
+        paths, notes = B.write_xml(self.p, os.path.join(self.tmp.name, "xml"), "unused", cache=self.cache)
+        self.assertEqual([os.path.basename(x) for x in paths], ["wall.ydr.xml", "hi@t_0.ybn.xml"])
+        with open(paths[0], encoding="utf-8") as fh:
+            self.assertEqual([v[2] for v in rows(fh.read())][:4], [0, 0, 3.5, 3.5])
+
+    def test_moved_then_cut(self):
+        # The doorway is cut where the wall ended up: its top (2 m) is
+        # below the raised edge, so the wall above the door still reaches 3.5.
+        self.p.building_moves = [BuildingMove(-1, -0.5, 5, 0.5, 2.5, 3.5, dz=0.5)]
+        paths, _ = B.write_xml(self.p, os.path.join(self.tmp.name, "xml"), "unused", cache=self.cache)
+        with open(paths[0], encoding="utf-8") as fh:
+            tris = [t for t in B.model_triangles(fh.read()) if t[0][0] < 10]
+        self.assertAlmostEqual(area(tris), 4 * 3.5 - 2, places=5)
+
+    def test_still_box_does_nothing(self):
+        self.p.openings = []
+        self.p.building_moves = [BuildingMove(-1, -0.5, 5, 0.5, 2.5, 3.5)]
+        paths, _ = B.write_xml(self.p, os.path.join(self.tmp.name, "xml"), "unused", cache=self.cache)
+        self.assertEqual(paths, [])
+
+    def test_move_follows_heading(self):
+        self.p.heading = 90.0  # local +x is world +y
+        self.p.building_moves = [BuildingMove(-5, -5, 5, 5, -5, 5, dx=1.0)]
+        (box_, off, band), = B.moving(self.p, self.p.buildings[0])
+        self.assertAlmostEqual(band, 1.5)  # 1.5 x the move: wider than the 0.25 blend
+        self.assertAlmostEqual(off[0], 0, places=6)
+        self.assertAlmostEqual(off[1], 1, places=6)
+
+    def test_saved_and_removed(self):
+        mv = BuildingMove(0, 0, 1, 1, 0, 2, dz=0.1, name="door top")
+        self.p.building_moves = [mv]
+        q = Project.from_dict(self.p.to_dict())
+        self.assertEqual(q.building_moves, [mv])
+        q.remove(q.building_moves[0])
+        self.assertEqual(q.building_moves, [])
 
     def test_nothing_without_openings(self):
         self.p.openings = []

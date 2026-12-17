@@ -273,7 +273,11 @@ class TexturePicker(tk.Toplevel):
         if not self.chosen:
             self._say("Click a texture first (or Use MLO Studio plaster).")
             return
-        self.result = ({"txd": self.chosen[0], "name": self.chosen[1], "size": size},)
+        # Where its dictionary is in the game's files: painting the game's own
+        # building copies the texture in (buildings.paint_model_xml).
+        where = dict(self.ytds).get(self.chosen[0], "")
+        self.result = ({"txd": self.chosen[0], "name": self.chosen[1], "size": size,
+                        **({"ytd": where} if where else {})},)
         self.destroy()
 
     def _plaster(self):

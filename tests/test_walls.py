@@ -470,6 +470,47 @@ class OneKindOfDoor(unittest.TestCase):
         self.assertEqual([tuple(round(v, 6) for v in h) for h in walls.placed_pieces(p)[0].slab.clipped_holes()],
                          [(1.0, 0.0, 2.0, 2.0)])
 
+    def test_leaning_wall(self):
+        # Leaned 30 degrees around its length: its top moves to its front (-y).
+        p = self.plain()
+        e = p.entities[0]
+        e.rot_x = 30.0
+        (corners, z1, z2, _, box), = walls.footprints(p, e, walls.wall_of(p, e))
+        self.assertAlmostEqual(z2, 3 * math.cos(math.radians(30)) + 0.2 * math.sin(math.radians(30)), places=6)
+        self.assertAlmostEqual(min(c[1] for c in corners), -3 * math.sin(math.radians(30)), places=6)
+        self.assertEqual(len(corners), 4)  # seen from above: still a four-sided shape
+        # Its collision leans with it.
+        self.assertTrue(any(v[1] < -1.0 for v in walls.collision_boxes(p)[-1]))
+        # Its sides are still drawn: none mistaken for a top under the ceiling.
+        parts = walls.shell_parts(p)
+        self.assertTrue(parts)
+
+    def test_tipped_wall_round_trip(self):
+        p = self.plain(heading=40.0)
+        e = p.entities[0]
+        e.rot_x, e.rot_y = 15.0, -20.0
+        place, _ = walls.wall_place(e)
+        q = (1.2, 0.1, 2.5)
+        back = walls.wall_local(e, place(q))
+        for a, b in zip(back, q):
+            self.assertAlmostEqual(a, b, places=9)
+
+    def test_opening_on_a_tipped_wall(self):
+        # Tipped 10 degrees around its width, the far end rising: an opening
+        # drawn on its line still makes a hole, a little higher than drawn.
+        p = self.plain()
+        p.entities[0].rot_y = -10.0
+        p.openings.append(Opening(2.0, 0.1, 3.0, 0.1, 0.0, 2.2))
+        holes = walls.placed_pieces(p)[0].slab.clipped_holes()
+        self.assertEqual(len(holes), 1)
+        self.assertEqual(walls.stray_openings(p), [])
+
+    def test_upright_by_default(self):
+        e = Entity("x")
+        self.assertEqual((e.rot_x, e.rot_y), (0.0, 0.0))
+        q = Project.from_dict(project().to_dict())
+        self.assertEqual(q.entities[0].rot_x, 0.0)
+
     def test_old_wall_type_doors_become_openings(self):
         p = project()  # its wall type has a door from 1.5 to 2.5 m
         self.assertEqual(walls.doors_to_openings(p), 1)

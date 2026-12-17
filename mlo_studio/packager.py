@@ -138,7 +138,8 @@ def build_resource(p: Project, out_dir: str,
             if cut_files:
                 xml_paths += cut_files
                 outputs += [(os.path.basename(x)[:-4], None) for x in cut_files]
-                log.append(f"cut openings into {len(cut_files)} of the game's file(s): "
+                log.append(f"changed {len(cut_files)} of the game's file(s) (openings, moves, "
+                           "paint): "
                            + ", ".join(os.path.basename(x)[:-4] for x in cut_files))
     elif p.buildings:
         log.append("WARNING: the buildings weren't cut: that needs CodeWalker to read the "

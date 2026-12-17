@@ -380,6 +380,20 @@ Built and working:
       (`xmlgen.build_mlo_element`). Older types had a door of their own;
       `walls.doors_to_openings` turns those into openings when the project
       opens (`App._set_project`).
+    - **Slanted placed walls** (Dec 17, the owner: "rotate them on all
+      axis"): `Entity.rot_x` / `rot_y` (degrees; walls only, props ignore
+      them: xmlgen writes only the heading). `walls.wall_place(e)` turns
+      a wall's own space by `rotate3` (X, then Y, then the heading Z) about
+      its base corner; `wall_local` undoes it. Mesh, collision boxes (any
+      orientation: four corners), texture areas follow. Things that assumed
+      upright: `shell_parts` now tells a slab's top/bottom by its own
+      (unturned) normal; `_openings_through` finds openings on the wall in
+      its own space (the hole is the opening's box as the wall's face sees
+      it); `footprints` gives each part's 8 corners too (top view: their
+      hull; side views: `_wall_shapes`, hulls in (h, z), also for hits).
+      Panel: "Lean, around its length" and "Tip, around its width" for
+      walls. A leaned wall's 3D/game result is **not yet checked** (it
+      converts).
   - **Rooms that build their own walls** (`Room.make_walls`,
     `Project.wall_thickness`): `room_pieces` groups the walled rooms' edges
     by line, cuts each line where coverage or height changes, merges
@@ -504,6 +518,53 @@ Built and working:
       handles in the front/side views. Panel: Name, Locked, Paints (the
       "checks" field kind: a checkbox per target, at least one), Texture,
       the box. In the outline under "Texture areas".
+    - **Painting the game's building** (Dec 17, the owner chose "texture
+      areas paint it too"): target "building" ("Game building" box).
+      `buildings.painting` gives the areas reaching a building's main
+      model; `paint_model_xml` splits its triangles at the box
+      (`_divide`), keeps the rest in the original geometry, moves the
+      inside pieces to a new geometry per texture with a new plain
+      shader (`meshgen._shader`) and planar UVs (`_planar_uv`, as MLO
+      Studio's walls), and embeds the texture. `_paint_textures` gets the
+      .dds: the picker now saves the ytd path in `tex["ytd"]` (older
+      choices: looked up in `ytds.txt`), the ytd is exported
+      (`gamefiles.export`; CodeWalker writes its .dds into a folder named
+      after the file) and the .dds copied next to the model. Checked: the
+      diner's wall painted with `mh_v_fh_brickwall_d` converts; **not yet
+      seen in the 3D view or game**.
+  - **Move boxes** (Dec 17, the owner: "move the backdoors because they
+    don't line up with the height of the other doors" in the diner's own
+    model): `model.BuildingMove` (a `BoxArea`, like `TextureArea` now, plus
+    dx/dy/dz in MLO-local directions), `Project.building_moves`.
+    `buildings.moving` gives (world box, world offset, band width).
+    First version only moved corners inside the box, so big faces reaching
+    out of it stretched; the owner: "this is doing more of a stretch than a
+    move". Now `_reshape` cuts faces at the box's sides and at the outer
+    edge of a band round it (`blend`, default 0.25 m, at least 1.5 x the
+    move so the side it moves into can't fold over); `_offset_at` moves
+    the inside rigidly, the band by a share falling to 0 at its edge, and
+    moves add up. `move_model_xml` / `move_collision_xml` (boxes a band
+    reaches become triangles, round shapes move with their corners) rewrite
+    only the position numbers of old corners, redo each changed geometry's
+    BoundingBoxMin/Max and grow the drawable's box and sphere (collision:
+    the part's and the file's BoxMin/Max).
+    `write_xml` moves first, then cuts, then paints. Collision is
+    written for moves too. UI: tool "Move part of a building (M)"
+    (`newmove`), orange dashed boxes "M<n> up 0.13 m"
+    (`canvas.box_areas` draws/hits areas and moves alike), panel Move X/Y/Z
+    Edge blend and the box, outline group "Building moves". Checked: the diner's whole
+    north door raised 0.13 m (432 corners in the model, 233 in the decals,
+    234 in collision) converts, in about 3 s. **Not yet seen in the 3D
+    view or game.** The 2D views still draw the building's walls from the
+    unmoved model (`wall_lines`).
+  - **The building in the side views** (Dec 17, the owner: "I can easily
+    add the box to the door if I had more detail in the side views"):
+    `buildings.model_edges` gives the main model's high-detail edges in
+    MLO-local space (`feature_edges`: boundary and crease edges, no
+    diagonals across flat faces; the diner is ~2,500 edges), drawn by
+    `ElevationCanvas._draw_building_edges`. As the front and back overlap
+    from the side, with a texture area, move box or opening selected only
+    the edges within its depth (+-0.3 m) are bright (`_slice`).
   - Not done: any test in game.
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findnear.ps1` lists the plain map models (entities in placement ymaps)

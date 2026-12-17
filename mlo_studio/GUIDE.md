@@ -225,7 +225,10 @@ For simple rooms, MLO Studio can build the shell itself:
   around each room; MLO Studio uses the shape to decide what is inside, so
   keep the shape to the inside of your walls.)
 - For a free-standing wall, add a wall type under Walls in the project
-  settings and place it like a prop. Turn it with its Heading.
+  settings and place it like a prop. Turn it with its Heading. To slant
+  it, set **Lean** (degrees around its length: the top tips over) and
+  **Tip** (degrees around its width: one end rises); it turns about the
+  corner you placed it by. The side views show the slant.
 - Doors and windows are openings: pick "Draw opening" (O) and drag along a
   wall. Select one to type its Width, Height and Bottom Z (raise the bottom
   for a window), or drag its ends and handles. A Depth deeper than the wall
@@ -253,12 +256,15 @@ Part of a surface with its own texture (tiles on the lower half of a
 wall, a different floor in one corner): use **Draw texture area (T)**.
 Drag a rectangle in the top view; it's as high as the room you drew it
 in. Then, on the right, tick what it **Paints** (walls, floors, ceilings,
-the outside walls: as many as you like), its **Texture**, and if you like its
+the outside walls, the game's building: as many as you like), its **Texture**, and if you like its
 **Bottom Z / Top Z**. Whatever it paints inside its box gets its
 texture, so for tiles up to 1.2 m: draw it over the room, Paints: Walls,
 Top Z 1.2 m above the floor. Select an area by clicking its dashed edge
 (clicking inside it still picks the room), and move or resize it like a
 room, in any view. Where areas overlap, the one drawn later wins.
+Ticking **Game building** repaints whatever of the game's building (its
+main model) is inside the box too: handy for patching a wall where you
+cut or moved something.
 
 ### Cutting a door into the game's building
 
@@ -278,7 +284,28 @@ want a way in. MLO Studio can cut doorways and windows into it:
    door frame, however deep it is.)
 4. Build the resource. It includes copies of the building's model and
    collision with the hole cut, under the game's own file names, so they
-   replace the game's. Only files with a hole in them are included.
+   replace the game's. Only files with a hole in them (or something moved
+   or painted) are included.
+
+### Moving part of the game's building
+
+When a part of the building is in the wrong place (a back door lower than
+the others, a frame you want wider), use **Move part of a building (M)**:
+
+1. Drag a box in the top view round the part, e.g. the whole door and its
+   frame. In a side view (or on the right), set **Bottom Z / Top Z** so
+   the box holds what should move and nothing else (not the floor).
+2. On the right, set **Move X / Y / Z** (metres; Z up). The box's label
+   says how far it moves: "M1 up 0.13 m".
+
+Whatever of the building's models and collision is inside the box moves
+as one piece: the faces are cut at the box's edges, so the door keeps its
+shape. Round the box, a band **Edge blend** wide (0.25 m, and always a bit
+more than the move) stretches a little so the wall meets the moved part
+with no gap; past the band nothing changes. Keep other things you don't
+want touched out of that band too. The 3D view shows the result. Moves happen first, then openings cut and texture areas
+paint, so draw those where things ended up. A move box that moves nothing
+(all zeros) changes nothing.
 
 The game's props (fences, bins, plants) are never cut: they're used all
 over the map. Seen from far away the game shows a simpler model of the

@@ -72,25 +72,69 @@ def wall_of(p: Project, e):
     return None
 
 
+def rotate3(q, rx: float, ry: float, rz: float):
+    """A point turned rx degrees around X, then ry around Y, then rz around Z."""
+    x, y, z = q
+    if rx:
+        a = math.radians(rx)
+        y, z = y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)
+    if ry:
+        a = math.radians(ry)
+        x, z = x * math.cos(a) + z * math.sin(a), -x * math.sin(a) + z * math.cos(a)
+    if rz:
+        a = math.radians(rz)
+        x, y = x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+    return (x, y, z)
+
+
+def unrotate3(q, rx: float, ry: float, rz: float):
+    """rotate3 undone."""
+    x, y, z = q
+    if rz:
+        a = math.radians(-rz)
+        x, y = x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+    if ry:
+        a = math.radians(-ry)
+        x, z = x * math.cos(a) + z * math.sin(a), -x * math.sin(a) + z * math.cos(a)
+    if rx:
+        a = math.radians(-rx)
+        y, z = y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)
+    return (x, y, z)
+
+
+def wall_place(e):
+    """(place, turn) for a placed wall: its own space (X along it, Y across,
+    Z up from its base corner) to the interior's, for points and directions."""
+    rx, ry, rz = getattr(e, "rot_x", 0.0), getattr(e, "rot_y", 0.0), e.heading
+    place = lambda q: tuple(a + b for a, b in zip(rotate3(q, rx, ry, rz), (e.x, e.y, e.z)))
+    turn = lambda n: rotate3(n, rx, ry, rz)
+    return place, turn
+
+
+def wall_local(e, pt):
+    """A point in the interior's space, in a placed wall's own space."""
+    return unrotate3((pt[0] - e.x, pt[1] - e.y, pt[2] - e.z),
+                     getattr(e, "rot_x", 0.0), getattr(e, "rot_y", 0.0), e.heading)
+
+
 def _openings_through(p: Project, e, wall, frames_too=True):
     """The openings lying on a placed wall, in its own space: holes
-    (x1, z1, x2, z2) and, deeper than the wall, framed holes (..., depth)."""
-    a = math.radians(e.heading)
-    along, across = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
+    (x1, z1, x2, z2) and, deeper than the wall, framed holes (..., depth).
+    On a turned-over wall, the part of the opening's box the wall's face
+    would see."""
     t = wall.thickness
     holes, frames = [], []
     unframed = buildings.on_buildings(p)
     for o in p.openings:
-        ends = []
-        for x, y in ((o.x1, o.y1), (o.x2, o.y2)):
-            rx, ry = x - e.x, y - e.y
-            ends.append((rx * along[0] + ry * along[1], rx * across[0] + ry * across[1]))
-        (a1, b1), (a2, b2) = ends
+        zlo, zhi = min(o.z1, o.z2), max(o.z1, o.z2)
+        mid = (zlo + zhi) / 2
+        (a1, b1, _), (a2, b2, _) = (wall_local(e, (x, y, mid)) for x, y in ((o.x1, o.y1), (o.x2, o.y2)))
         if abs(b1 - t / 2) > t / 2 + ON_LINE or abs(b2 - t / 2) > t / 2 + ON_LINE \
                 or abs(a2 - a1) <= meshgen.EPS:
             continue
+        corners = [wall_local(e, (x, y, z)) for x, y in ((o.x1, o.y1), (o.x2, o.y2)) for z in (zlo, zhi)]
         h1, h2 = sorted((a1, a2))
-        hole = (h1, min(o.z1, o.z2) - e.z, h2, max(o.z1, o.z2) - e.z)
+        hole = (h1, min(c[2] for c in corners), h2, max(c[2] for c in corners))
         if o.depth > t + meshgen.EPS and frames_too and id(o) not in unframed:
             frames.append(hole + (o.depth,))
         else:
@@ -105,8 +149,7 @@ def placed_piece(p: Project, e, wall) -> "Piece":
     own = wall.slab()
     slab = meshgen.Slab(own.length, own.z1, own.z2, own.y1, own.y2,
                         _no_overlaps(own.holes + holes), frames)
-    return Piece(slab, lambda q: _turn(q, e.heading, (e.x, e.y, e.z)),
-                 lambda n: _turn(n, e.heading, (0.0, 0.0, 0.0)))
+    return Piece(slab, *wall_place(e))
 
 
 def placed_pieces(p: Project) -> list:
@@ -115,13 +158,38 @@ def placed_pieces(p: Project) -> list:
 
 def footprints(p: Project, e, wall) -> list:
     """For drawing: each solid part of a placed wall as (corners, z1, z2,
-    on_floor), the 4 corners in the interior's (x, y)."""
+    on_floor, box): its outline seen from above in the interior's (x, y)
+    (4 corners when upright), its lowest and highest points, and its 8
+    corners in the interior's space."""
     piece = placed_piece(p, e, wall)
     out = []
     for x1, y1, z1, x2, y2, z2 in piece.slab.solid_boxes():
-        corners = [piece.place((x, y, 0.0))[:2] for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
-        out.append((corners, e.z + z1, e.z + z2, z1 <= piece.slab.z1 + meshgen.EPS))
+        box = [piece.place((x, y, z)) for z in (z1, z2) for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
+        if getattr(e, "rot_x", 0.0) or getattr(e, "rot_y", 0.0):
+            corners = convex_hull([c[:2] for c in box])
+        else:
+            corners = [c[:2] for c in box[:4]]
+        zs = [c[2] for c in box]
+        out.append((corners, min(zs), max(zs), z1 <= piece.slab.z1 + meshgen.EPS, box))
     return out
+
+
+def convex_hull(pts) -> list:
+    """Convex hull of 2D points, counter-clockwise."""
+    pts = sorted(set((round(x, 9), round(y, 9)) for x, y in pts))
+    if len(pts) < 3:
+        return pts
+
+    def half(seq):
+        h = []
+        for q in seq:
+            while len(h) >= 2 and ((h[-1][0] - h[-2][0]) * (q[1] - h[-2][1])
+                                   - (h[-1][1] - h[-2][1]) * (q[0] - h[-2][0])) <= 0:
+                h.pop()
+            h.append(q)
+        return h
+    lower, upper = half(pts), half(reversed(pts))
+    return lower[:-1] + upper[:-1]
 
 
 def doors_to_openings(p: Project) -> int:
@@ -575,12 +643,13 @@ def shell_parts(p: Project) -> dict:
 
     for piece in room_pieces(p) + placed_pieces(p):
         for corners, normal, uvs in piece.slab.mesh(bottom=True).quads():
+            end = normal[2] != 0  # its top or bottom (in its own space: it may be turned over)
             corners = [piece.place(c) for c in corners]
             normal = piece.turn(normal)
             centre = tuple(sum(c[i] for c in corners) / 4 for i in range(3))
             probe = tuple(centre[i] + normal[i] * 0.02 for i in range(3))
             r = _room_at(p, probe)
-            if r is not None and r.make_walls and normal[2] != 0:
+            if r is not None and r.make_walls and end:
                 continue  # a wall's top or bottom under a floor or ceiling: covered by it
             add(r.id if r else LIMBO, corners, normal, uvs)
     for j in {id(j): j for j in _joints(p).values()}.values():

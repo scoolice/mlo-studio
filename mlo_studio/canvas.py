@@ -5,7 +5,8 @@ import math
 import tkinter as tk
 
 from . import buildings, walls
-from .model import Building, Room, Portal, Opening, Entity, TextureArea, LIMBO, polygon_problem
+from .model import (Building, BoxArea, BuildingMove, Room, Portal, Opening, Entity, TextureArea, LIMBO,
+                    polygon_problem)
 
 ROOM_COLORS = ["#4b7bec", "#20bf6b", "#a55eea", "#fd9644", "#2bcbba",
                "#eb3b5a", "#f7b731", "#778ca3"]
@@ -21,7 +22,28 @@ WALL_EDGE = "#c8ccd4"
 OPENING = "#c56cf0"     # holes in those walls (doorways, windows)
 BUILDING = "#b39b74"    # the game's buildings (their walls, from above)
 AREA = "#7bed9f"        # texture areas (parts of surfaces with their own texture)
-AREA_SHORT = {"walls": "walls", "floor": "floor", "ceiling": "ceiling", "exterior": "outside"}
+AREA_SHORT = {"walls": "walls", "floor": "floor", "ceiling": "ceiling", "exterior": "outside",
+              "building": "building"}
+MOVE = "#ffa502"        # move boxes (parts of the game's buildings moved)
+
+
+def move_offset(m) -> str:
+    """A move box's offset, short: "up 0.13 m", "x +0.2, z -0.1 m"."""
+    parts = [(k, v) for k, v in (("x", m.dx), ("y", m.dy), ("z", m.dz)) if abs(v) > 1e-9]
+    if not parts:
+        return "not moving"
+    if len(parts) == 1 and parts[0][0] == "z":
+        return f"{'up' if parts[0][1] > 0 else 'down'} {abs(parts[0][1]):g} m"
+    return ", ".join(f"{k} {v:+g}" for k, v in parts) + " m"
+
+
+def box_areas(p) -> list:
+    """(box, label, colour) for the texture areas and move boxes, drawn in
+    this order (later on top)."""
+    out = [(a, f"T{n} " + (" + ".join(AREA_SHORT.get(t, t) for t in a.targets) or "nothing"), AREA)
+           for n, a in enumerate(p.texture_areas, 1)]
+    out += [(m, f"M{n} {move_offset(m)}", MOVE) for n, m in enumerate(p.building_moves, 1)]
+    return out
 
 
 class PlanCanvas(tk.Canvas):
@@ -276,16 +298,15 @@ class PlanCanvas(tk.Canvas):
             if not sel.locked:
                 self._draw_room_handles(sel)
 
-        for n, a in enumerate(p.texture_areas, 1):  # parts of surfaces with their own texture
+        for a, label, col in box_areas(p):  # texture areas, move boxes
             (x1, y1, _), (x2, y2, _) = a.bounds()
             pts = [self.w2s(x, y) for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
-            self.create_polygon(*[c for q in pts for c in q], fill="", outline=SEL if a is sel else AREA,
+            self.create_polygon(*[c for q in pts for c in q], fill="", outline=SEL if a is sel else col,
                                 dash=(3, 3), width=2 if a is sel else 1)
             lx, ly = self.w2s(x1, y1)  # the box's bottom-left
-            self.create_text(lx + 4, ly - 3, anchor="sw", fill=SEL if a is sel else AREA,
+            self.create_text(lx + 4, ly - 3, anchor="sw", fill=SEL if a is sel else col,
                              font=("Segoe UI", 8, "bold"),
-                             text=f"T{n} " + (" + ".join(AREA_SHORT.get(t, t) for t in a.targets) or "nothing")
-                             + (" (locked)" if a.locked else ""))
+                             text=label + (" (locked)" if a.locked else ""))
             if a is sel and not a.locked:
                 h = self.HANDLE / 2
                 for hx, hy in pts:
@@ -323,7 +344,7 @@ class PlanCanvas(tk.Canvas):
             if wall is not None:  # drawn as itself: the parts on the floor filled, so doors show
                 parts = walls.footprints(p, e, wall)
                 outline = [self.w2s(*c) for c in _hull([c for cs, *_ in parts for c in cs])]
-                for cs, _, _, on_floor in parts:
+                for cs, _, _, on_floor, _ in parts:
                     if on_floor:
                         self.create_polygon(*[v for c in cs for v in self.w2s(*c)],
                                             fill=WALL_FILL, outline="")
@@ -428,7 +449,7 @@ class PlanCanvas(tk.Canvas):
         if not d or "cur" not in d:
             return
         (x0, y0), (x1, y1) = d["start"], d["cur"]
-        if d["kind"] in ("newroom", "newarea"):
+        if d["kind"] in ("newroom", "newarea", "newmove"):
             pts = [self.w2s(x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
             self.create_polygon(*[c for q in pts for c in q], fill="", outline=SEL,
                                 dash=(4, 3), width=2)
@@ -457,8 +478,9 @@ class PlanCanvas(tk.Canvas):
         lines = self._line_hits(wx, wy, tol)
         if lines:  # the selected one if it's here (so it can be dragged), else the nearest
             return self.app.selection if self.app.selection in lines else lines[0]
-        # Texture areas by their edges: inside, they're usually over a whole room.
-        for a in reversed(p.texture_areas):
+        # Texture areas and move boxes by their edges: inside, they're
+        # usually over a whole room.
+        for a, _, _ in reversed(box_areas(p)):
             (x1, y1, _), (x2, y2, _) = a.bounds()
             edges = ((x1, y1, x2, y1), (x2, y1, x2, y2), (x2, y2, x1, y2), (x1, y2, x1, y1))
             if any(_seg_dist(wx, wy, *e) <= tol for e in edges):
@@ -519,7 +541,7 @@ class PlanCanvas(tk.Canvas):
                     self._drag = {"kind": "corner", "obj": sel, "i": i, "pts": pts,
                                   "orig": sel.corners(), "orig_box": _coords(sel), "added": kind == "side"}
                     return
-            if (isinstance(sel, Room) and sel.outline is None or isinstance(sel, TextureArea)) \
+            if (isinstance(sel, Room) and sel.outline is None or isinstance(sel, BoxArea)) \
                     and not sel.locked:
                 c = self._room_corner_at(sel, ev.x, ev.y)
                 if c is not None:
@@ -544,8 +566,8 @@ class PlanCanvas(tk.Canvas):
         sx, sy = self.snap_point(wx, wy)
         if self.tool == "room":
             self._drag = {"kind": "newroom", "start": (sx, sy), "cur": (sx, sy)}
-        elif self.tool == "area":
-            self._drag = {"kind": "newarea", "start": (sx, sy), "cur": (sx, sy)}
+        elif self.tool in ("area", "move"):
+            self._drag = {"kind": "new" + self.tool, "start": (sx, sy), "cur": (sx, sy)}
         elif self.tool in ("portal", "opening"):
             self._drag = {"kind": "new" + self.tool, "start": (sx, sy), "cur": (sx, sy)}
         elif self.tool == "entity":
@@ -569,7 +591,7 @@ class PlanCanvas(tk.Canvas):
             if math.hypot(ev.x - self._press[0], ev.y - self._press[1]) < self.DRAG_START:
                 return
             d["active"] = True
-        if kind in ("newroom", "newportal", "newopening", "newarea"):
+        if kind in ("newroom", "newportal", "newopening", "newarea", "newmove"):
             d["cur"] = self.snap_point(wx, wy)
         elif kind == "move" and isinstance(d["obj"], Building):
             self.app.set_status("That's the game's building: it can't be moved.")
@@ -644,6 +666,18 @@ class PlanCanvas(tk.Canvas):
                 self.app.changed()
                 self.app.set_status("Texture area added. Choose what it paints and its texture on "
                                     "the right; set Bottom Z / Top Z for part of a wall's height.")
+        elif kind == "newmove":
+            (x0, y0), (x1, y1) = d["start"], d["cur"]
+            if abs(x1 - x0) >= 0.05 and abs(y1 - y0) >= 0.05:
+                mid = p.room_at((x0 + x1) / 2, (y0 + y1) / 2)
+                z1, z2 = (mid.z1, mid.z2) if mid else self._default_heights()[:2]
+                m = BuildingMove(x0, y0, x1, y1, z1, z2)
+                m.normalize()
+                p.building_moves.append(m)
+                self.app.select(m)
+                self.app.changed()
+                self.app.set_status("Move box added. Set Bottom Z / Top Z round the part to move "
+                                    "(in a side view, or on the right), then how far to move it.")
         elif kind == "newportal":
             (x0, y0), (x1, y1) = d["start"], d["cur"]
             if math.hypot(x1 - x0, y1 - y0) >= 0.2:

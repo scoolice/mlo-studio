@@ -586,6 +586,43 @@ class ImportedInUi(unittest.TestCase):
     def p_areas(self):
         return self.app.project.texture_areas
 
+    def test_building_move(self):
+        from mlo_studio.model import BuildingMove, Project, Room
+        p = Project(name="move_test")
+        r = Room("shop", 0, 0, 6, 5, 0, 3, make_walls=True)
+        p.rooms.append(r)
+        self.app._set_project(p)
+        c = self.app.canvas
+        c.fit_view()
+        self.app.update()
+        # Drawn with the M key's tool: as high as the room, moving nothing yet.
+        self.app._on_key(SimpleNamespace(keysym="m", widget=self.app, state=0))
+        self.assertEqual(self.app.tool_var.get(), "move")
+        c.on_down(SimpleNamespace(x=c.w2s(1, -0.5)[0], y=c.w2s(1, -0.5)[1]))
+        c.on_move(SimpleNamespace(x=c.w2s(2, 0.5)[0], y=c.w2s(2, 0.5)[1]))
+        c.on_up(SimpleNamespace(x=c.w2s(2, 0.5)[0], y=c.w2s(2, 0.5)[1]))
+        m, = self.app.project.building_moves
+        self.assertIsInstance(m, BuildingMove)
+        self.assertEqual((m.x1, m.y1, m.x2, m.y2, m.dz), (1, -0.5, 2, 0.5, 0))
+        self.assertIs(self.app.selection, m)
+        props = self.app.props
+        props.vars["dz"][0].set("0.13")
+        props._apply("dz", "float")
+        self.assertEqual(m.dz, 0.13)
+        props.vars["z1"][0].set("2.5")
+        props._apply("z1", "float")
+        self.assertEqual(m.z1, 2.5)
+        # Selected by its edge; listed; deleted and back with undo.
+        self.app.select(None)
+        self.assertIs(c.hit(*c.w2s(1.5, -0.5)), m)
+        self.assertIn("up 0.13 m", [self.app.outline.item(i, "text")
+                                    for i in self.app._outline_objs])
+        self.app.select(m)
+        self.app.delete_selected()
+        self.assertEqual(self.app.project.building_moves, [])
+        self.app.undo()
+        self.assertEqual(self.app.project.building_moves[0].dz, 0.13)
+
 
 @unittest.skipUnless(HAVE_TK, "no display")
 class TexturePickerUi(unittest.TestCase):
@@ -629,7 +666,8 @@ class TexturePickerUi(unittest.TestCase):
         d._choose("v_24_wall")
         d.size.set("0,5")
         d._ok()
-        self.assertEqual(d.result, ({"txd": "v_int_24", "name": "v_24_wall", "size": 0.5},))
+        self.assertEqual(d.result, ({"txd": "v_int_24", "name": "v_24_wall", "size": 0.5,
+                                     "ytd": "x64i.rpf\\levels\\gta5\\interiors\\v_int_24.ytd"},))
 
     def test_opens_on_the_current_choice(self):
         d = self.picker({"txd": "v_int_24", "name": "v_24_floor", "size": 3.0})

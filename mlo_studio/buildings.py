@@ -25,7 +25,7 @@ import os
 import re
 import shutil
 
-from . import gamefiles
+from . import gamefiles, meshgen
 from .model import Building, GameModel, Opening, Project
 
 EPS = 1e-5        # metres: a corner this close to a side is on it
@@ -100,6 +100,12 @@ def world_to_model(m: GameModel, v):
     r = _unrotate(m.rot, _sub(v, m.pos))
     s = m.scale
     return (r[0] / s[0], r[1] / s[1], r[2] / s[2])
+
+
+def _vec_to_model(m: GameModel, off):
+    """A world direction and length (an offset) in the model's own space."""
+    a, b = world_to_model(m, (0.0, 0.0, 0.0)), world_to_model(m, off)
+    return (b[0] - a[0], b[1] - a[1], b[2] - a[2])
 
 
 def local_to_world(p: Project, v):
@@ -404,6 +410,229 @@ def cut_model_xml(xml: str, boxes: list[CutBox], name: str = "model") -> CutResu
     return CutResult(text, total, notes)
 
 
+# ------------------------------------------------------------ painting models
+# Texture areas that tick "Game building" (model.TextureArea) repaint the
+# building's main model: the part of each triangle inside an area's box
+# moves to a new geometry of its own, with a plain shader and the area's
+# texture, mapped a repeat per `size` metres the way MLO Studio's walls are
+# (walls.py), so it runs on across the building's faces. The texture is
+# copied into the model (the building's own texture dictionary doesn't
+# have it).
+def area_box(p: Project, a) -> CutBox:
+    """A texture area's box (MLO-local, upright) in world space."""
+    (x1, y1, z1), (x2, y2, z2) = a.bounds()
+    corners = [local_to_world(p, (x, y, z)) for x in (x1, x2) for y in (y1, y2) for z in (z1, z2)]
+    t = math.radians(p.heading)
+    c, s = math.cos(t), math.sin(t)
+    sides = []
+    for axis in ((c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0)):
+        vals = [_dot(axis, x) for x in corners]
+        sides += [(axis, max(vals)), ((-axis[0], -axis[1], -axis[2]), -min(vals))]
+    return CutBox(sides, corners)
+
+
+def painting(p: Project, b: Building) -> list:
+    """(area, its world box) for each texture area painting the building's
+    main model, in drawing order (the last one wins)."""
+    if not b.models:
+        return []
+    main = model_world_bounds(b.models[0])
+    out = []
+    for a in p.texture_areas:
+        if "building" in a.targets:
+            box = area_box(p, a)
+            if _overlap(box.bounds(), main, GROW):
+                out.append((a, box))
+    return out
+
+
+def _divide(poly, box: CutBox):
+    """(the part of a polygon inside the box, [the parts outside]), or None
+    if it misses the box."""
+    pieces, rest = [], list(poly)
+    for n, d in box.sides:
+        out, rest = _split(rest, n, d)
+        if _area(rest) < TINY:
+            return None
+        if _area(out) >= TINY:
+            pieces.append(out)
+    return rest, pieces
+
+
+def _planar_uv(pos, n, size: float):
+    """A repeat per `size` metres, as walls.py maps its walls: floors and
+    roofs by x and y, walls along them and up."""
+    L = math.sqrt(_dot(n, n)) or 1.0
+    if abs(n[2]) / L >= 0.7:
+        return (pos[0] / size, pos[1] / size)
+    h = math.hypot(n[0], n[1]) or 1.0
+    return ((pos[0] * -n[1] / h + pos[1] * n[0] / h) / size, -pos[2] / size)
+
+
+_GITEM = re.compile(r"([ \t]*)<Item>\s*<ShaderIndex value=\"\d+\" />.*?</Item>[ \t]*\n?", re.S)
+
+
+def _geometry_xml(indent: str, shader: int, tris) -> str:
+    """A geometry of triangles of (position, normal, colour, uv) corners, in
+    the layout MLO Studio's own models use."""
+    pos = [v[0] for t in tris for v in t]
+    lo, hi = _bounds(pos)
+    i2 = indent + " "
+    rows = []
+    for t in tris:
+        for p_, n, c, uv in t:
+            rows.append(f"{i2}     " + "   ".join([" ".join(_num(x) for x in p_), " ".join(_num(x) for x in n),
+                                                   " ".join(str(int(x)) for x in c),
+                                                   " ".join(_num(x) for x in uv)]))
+    idx = list(range(len(rows)))
+    irows = [f"{i2}     " + " ".join(str(i) for i in idx[r:r + 24]) for r in range(0, len(idx), 24)]
+    v3 = lambda tag, v: f'{i2}<{tag} x="{_num(v[0])}" y="{_num(v[1])}" z="{_num(v[2])}" w="0" />'
+    return "\n".join([
+        f"{indent}<Item>", f'{i2}<ShaderIndex value="{shader}" />', v3("BoundingBoxMin", lo),
+        v3("BoundingBoxMax", hi), f"{i2}<VertexBuffer>", f'{i2} <Flags value="0" />',
+        f'{i2} <Layout type="GTAV1">', f"{i2}  <Position />", f"{i2}  <Normal />", f"{i2}  <Colour0 />",
+        f"{i2}  <TexCoord0 />", f"{i2} </Layout>", f"{i2} <Data>", *rows, f"{i2} </Data>",
+        f"{i2}</VertexBuffer>", f"{i2}<IndexBuffer>", f"{i2} <Data>", *irows, f"{i2} </Data>",
+        f"{i2}</IndexBuffer>", f"{indent}</Item>"]) + "\n"
+
+
+class PaintResult(CutResult):
+    def __init__(self, text: str, cut: int, notes: list[str], textures: list[str]):
+        super().__init__(text, cut, notes)
+        self.textures = textures  # the textures it uses, to embed (as <name>.dds)
+
+
+def paint_model_xml(xml: str, paints: list, name: str = "model") -> PaintResult:
+    """Repaints a .ydr XML: paints are (box in the model's space, texture,
+    metres per repeat), the last one on top. Geometries no box touches keep
+    their text exactly; a geometry left with nothing goes."""
+    notes, total, used = [], 0, []
+    sblock = re.search(r"<Shaders>(.*?)</Shaders>", xml, re.S)
+    if not sblock:
+        return PaintResult(xml, 0, [f"{name}: no shaders found; it wasn't painted."], [])
+    first_new = len(re.findall(r"<RenderBucket ", sblock.group(1)))
+
+    def one(m):
+        nonlocal total
+        item, indent = m.group(0), m.group(1)
+        lay = _LAYOUT.search(item)
+        names = re.findall(r"<(\w+)\s*/>", lay.group(1)) if lay else []
+        if not names or any(n not in LAYOUT for n in names):
+            return item
+        parts = [LAYOUT[n] for n in names]
+        offs, o = {}, 0
+        for n, (size, _) in zip(names, parts):
+            offs[n] = o
+            o += size
+        vb_end = item.index("</VertexBuffer>")
+        vdata, idata = _DATA.search(item, 0, vb_end), _DATA.search(item, vb_end)
+        if not vdata or not idata:
+            return item
+        vlines = [l for l in vdata.group(2).splitlines() if l.strip()]
+        verts = [[float(x) for x in l.split()] for l in vlines]
+        if any(len(v) != o for v in verts):
+            return item
+        idx = [int(x) for x in idata.group(2).split()]
+        keep, new_verts, painted, changed = [], [], {}, 0
+        for t in range(0, len(idx) - 2, 3):
+            tri = [tuple(verts[i]) for i in idx[t:t + 3]]
+            tb = _bounds([v[:3] for v in tri])
+            polys, mine = [list(tri)], []
+            for k in reversed(range(len(paints))):
+                box = paints[k][0]
+                if not _overlap(tb, box.bounds(), GROW):
+                    continue
+                rest = []
+                for poly in polys:
+                    r = _divide(poly, box)
+                    if r is None:
+                        rest.append(poly)
+                    else:
+                        mine.append((k, r[0]))
+                        rest += r[1]
+                polys = rest
+            if not mine:
+                keep += idx[t:t + 3]
+                continue
+            changed += 1
+            for k, poly in mine:
+                painted.setdefault(k, []).append(poly)
+            for poly in polys:  # what's left of it stays as it was
+                for i in range(1, len(poly) - 1):
+                    for v in (poly[0], poly[i], poly[i + 1]):
+                        if v in tri:
+                            keep.append(idx[t + tri.index(v)])
+                        else:
+                            new_verts.append(_fix(list(v), parts))
+                            keep.append(len(verts) + len(new_verts) - 1)
+        if not changed:
+            return item
+        if len(verts) + len(new_verts) > 65535:
+            notes.append(f"{name}: a part would have too many corners after painting; it wasn't painted.")
+            return item
+        total += changed
+        out = ""
+        if keep:  # the geometry, without what was painted
+            vtext = vdata.group(2).rstrip()
+            tail = vdata.group(2)[len(vtext):]
+            vind = vlines[0][:len(vlines[0]) - len(vlines[0].lstrip())]
+            vtext += "".join("\n" + _vertex_line(v, parts, vind) for v in new_verts) + tail
+            itext = idata.group(2)
+            iind_m = re.match(r"\s*\n(\s*)", itext)
+            iind = iind_m.group(1) if iind_m else vind
+            itail = itext[len(itext.rstrip()):]
+            rows = [iind + " ".join(str(i) for i in keep[r:r + 24]) for r in range(0, len(keep), 24)]
+            out = (item[:vdata.start(2)] + vtext + item[vdata.end(2):idata.start(2)]
+                   + "\n" + "\n".join(rows) + itail + item[idata.end(2):])
+        for k in sorted(painted):
+            _, texture, size = paints[k]
+            if texture not in used:
+                used.append(texture)
+            tris = []
+            for poly in painted[k]:
+                for i in range(1, len(poly) - 1):
+                    corners = [_fix(list(v), parts) for v in (poly[0], poly[i], poly[i + 1])]
+                    face = _cross(_sub(corners[1][:3], corners[0][:3]), _sub(corners[2][:3], corners[0][:3]))
+                    tri = []
+                    for v in corners:
+                        n = tuple(v[offs["Normal"]:offs["Normal"] + 3]) if "Normal" in offs else face
+                        col = tuple(v[offs["Colour0"]:offs["Colour0"] + 4]) if "Colour0" in offs else (255,) * 4
+                        tri.append((tuple(v[:3]), n, col, _planar_uv(v[:3], face, size)))
+                    tris.append(tri)
+            if len(tris) * 3 > 65535:
+                notes.append(f"{name}: too much painted in one part; some of it wasn't painted.")
+                continue
+            out += _geometry_xml(indent, first_new + used.index(texture), tris)
+        return out
+
+    text = _GITEM.sub(one, xml)
+    if not total:
+        return PaintResult(xml, 0, notes, [])
+    # A shader per texture used, after the model's own (their numbers above).
+    sind = re.search(r"\n([ \t]*)</Shaders>", text)
+    pad = (sind.group(1) if sind else "  ") + " "
+    shaders = "".join("\n" + "\n".join(pad + l[3:] for l in meshgen._shader(t).splitlines()) for t in used)
+    text = text[:sind.start()] + shaders + text[sind.start():]
+    # The textures, in the model's own texture dictionary.
+    td = re.search(r"<TextureDictionary>(.*?)</TextureDictionary>", text, re.S)
+    have = set(re.findall(r"<Name>([^<]+)</Name>", td.group(1))) if td else set()
+    add = [t for t in used if t not in have]
+    if add:
+        items = "\n".join("\n".join(pad + l[3:] for l in meshgen._embedded(t).splitlines()) for t in add)
+        close = re.search(r"\n([ \t]*)</TextureDictionary>", text)
+        if close:
+            text = text[:close.start()] + "\n" + items + text[close.start():]
+        else:
+            empty = re.search(r"([ \t]*)<TextureDictionary\s*/>", text)
+            at = re.search(r"([ \t]*)<Shaders>", text)
+            block = f"{at.group(1)}<TextureDictionary>\n{items}\n{at.group(1)}</TextureDictionary>\n"
+            if empty:
+                text = text[:empty.start()] + block.rstrip("\n") + text[empty.end():]
+            else:
+                text = text[:at.start()] + block + text[at.start():]
+    return PaintResult(text, total, notes, used)
+
+
 def model_triangles(xml: str):
     """All triangles of a .ydr XML, as three positions each (its own space)."""
     out = []
@@ -448,6 +677,334 @@ def box_triangles(corners: list) -> list:
             quad.reverse()
         tris += [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]]
     return tris
+
+
+# ------------------------------------------------------------ moving parts
+# Move boxes (model.BuildingMove) move part of a building as one piece:
+# faces are cut at the box, and what's inside moves rigidly. Round the box a
+# blend band (cut too) takes up the difference, stretching the faces there a
+# little so nothing tears or overlaps; beyond it nothing changes. Done
+# before cutting and painting, which then see the building where it was
+# moved to. A move is (box, offset, band width), in the file's space.
+def moving(p: Project, b: Building) -> list:
+    """(world box, world offset, blend band width) for each move box
+    reaching the building, in drawing order."""
+    if not b.models:
+        return []
+    reach = [model_world_bounds(m) for m in b.models]
+    a = math.radians(p.heading)
+    c, s = math.cos(a), math.sin(a)
+    out = []
+    for mv in p.building_moves:
+        if not (mv.dx or mv.dy or mv.dz):
+            continue
+        box = area_box(p, mv)
+        off = (mv.dx * c - mv.dy * s, mv.dx * s + mv.dy * c, mv.dz)
+        # Wider than the move: else the band on the side it moves into folds over.
+        band = max(mv.blend, 1.5 * math.sqrt(_dot(off, off)), 0.02)
+        if any(_overlap(box.bounds(), r, band + GROW) for r in reach):
+            out.append((box, off, band))
+    return out
+
+
+def _offset_at(v, moves):
+    """How far a point moves: the whole offset inside a box, less and less
+    across its band, nothing beyond. Moves add up. None if it stays."""
+    x = y = z = 0.0
+    hit = False
+    for box, off, band in moves:
+        out = max(_dot(n, v) - d for n, d in box.sides)
+        if out >= band - EPS:
+            continue
+        k = 1.0 - max(0.0, out) / band
+        x, y, z, hit = x + off[0] * k, y + off[1] * k, z + off[2] * k, True
+    return (x, y, z) if hit and (x or y or z) else None
+
+
+def _split_keep(poly, n, d):
+    """Both sides of a convex polygon cut by a plane, the empty ones left out."""
+    dist = [_dot(n, v) - d for v in poly]
+    if all(x <= EPS for x in dist) or all(x >= -EPS for x in dist):
+        return [poly]
+    return [q for q in _split(poly, n, d) if len(q) >= 3 and _area(q) > TINY]
+
+
+def _reshape(poly, moves):
+    """Convex pieces of the polygon, cut at each box and its band's outer
+    edge that reach it; None if none do (keep it as it is)."""
+    lo, hi = _bounds([v[:3] for v in poly])
+    pieces, touched = [list(poly)], False
+    for box, _off, band in moves:
+        if not _overlap((lo, hi), box.bounds(), band + GROW):
+            continue
+        touched = True
+        for n, d in box.sides:
+            for at in (d, d + band):
+                pieces = [q for pc in pieces for q in _split_keep(pc, n, at)]
+    return pieces if touched else None
+
+
+def _moved(v, moves):
+    off = _offset_at(v, moves)
+    return v if off is None else (v[0] + off[0], v[1] + off[1], v[2] + off[2]) + tuple(v[3:])
+
+
+def _vec_attr(text: str, tag: str):
+    m = re.search(rf'<{tag} x="([^"]+)" y="([^"]+)" z="([^"]+)"', text)
+    return (m, tuple(float(x) for x in m.groups())) if m else (None, None)
+
+
+def _set_vec(text: str, m, v) -> str:
+    """Rewrites the x, y, z of a tag found by _vec_attr (and its w, which
+    CodeWalker writes as a copy of x)."""
+    tag_end = text.index("/>", m.start())
+    tag = text[m.start():tag_end]
+    tag = re.sub(r'x="[^"]+" y="[^"]+" z="[^"]+"',
+                 f'x="{_num(v[0])}" y="{_num(v[1])}" z="{_num(v[2])}"', tag)
+    tag = re.sub(r'w="[^"]+"', f'w="{_num(v[0])}"', tag)
+    return text[:m.start()] + tag + text[tag_end:]
+
+
+def _grow(text: str, lo_tag: str, hi_tag: str, lo, hi) -> str:
+    """Widens the first lo_tag/hi_tag pair in text to take in lo..hi."""
+    m, old = _vec_attr(text, lo_tag)
+    if m and any(lo[i] < old[i] for i in range(3)):
+        text = _set_vec(text, m, tuple(min(lo[i], old[i]) for i in range(3)))
+    m, old = _vec_attr(text, hi_tag)
+    if m and any(hi[i] > old[i] for i in range(3)):
+        text = _set_vec(text, m, tuple(max(hi[i], old[i]) for i in range(3)))
+    return text
+
+
+def _with_position(line: str, at: int, pos) -> str:
+    """A vertex line with only its three position numbers changed (the
+    spacing CodeWalker wrote is kept)."""
+    parts = re.split(r"(\s+)", line)
+    k = 0
+    for j, w in enumerate(parts):
+        if w and not w.isspace():
+            if at <= k < at + 3:
+                parts[j] = _num(pos[k - at])
+            k += 1
+    return "".join(parts)
+
+
+def move_model_xml(xml: str, moves: list, name: str = "model") -> CutResult:
+    """Moves part of a .ydr XML (moves in the model's own space, see above).
+    Parts no move reaches keep their text exactly; each part that changed
+    gets its bounding box redone, and the model's grows to hold them.
+    .cut is the number of corners moved."""
+    notes, total, reach = [], 0, []
+
+    def one(m):
+        nonlocal total
+        item = m.group(0)
+        lay = _LAYOUT.search(item)
+        names = re.findall(r"<(\w+)\s*/>", lay.group(1)) if lay else []
+        if not names or names[0] != "Position" or any(n not in LAYOUT for n in names):
+            if names:
+                notes.append(f"{name}: a part with an unusual vertex layout ({', '.join(names)}) wasn't moved.")
+            return item
+        parts = [LAYOUT[n] for n in names]
+        width = sum(s for s, _ in parts)
+        vb_end = item.index("</VertexBuffer>")
+        vdata, idata = _DATA.search(item, 0, vb_end), _DATA.search(item, vb_end)
+        if not vdata or not idata:
+            return item
+        raw = vdata.group(2)
+        body = raw.rstrip()
+        lines = body.split("\n")
+        rows = [i for i, l in enumerate(lines) if l.strip()]
+        verts = [tuple(float(x) for x in lines[i].split()) for i in rows]
+        if any(len(v) != width for v in verts):
+            notes.append(f"{name}: a part's vertices didn't match its layout; it wasn't moved.")
+            return item
+        idx = [int(x) for x in idata.group(2).split()]
+        indent = lines[rows[0]][:len(lines[rows[0]]) - len(lines[rows[0]].lstrip())] if rows else ""
+        new_verts, new_idx, known, cut = [], [], {}, 0
+        for t in range(0, len(idx) - 2, 3):
+            tri = [verts[i] for i in idx[t:t + 3]]
+            pieces = _reshape(tri, moves)
+            if pieces is None or len(pieces) == 1:
+                new_idx += idx[t:t + 3]
+                continue
+            cut += 1
+            for piece in pieces:
+                ids = []
+                for v in piece:
+                    if v in tri:  # one of its own corners
+                        ids.append(idx[t + tri.index(v)])
+                    else:
+                        if v not in known:
+                            new_verts.append(v)
+                            known[v] = len(verts) + len(new_verts) - 1
+                        ids.append(known[v])
+                for k in range(1, len(ids) - 1):
+                    new_idx += [ids[0], ids[k], ids[k + 1]]
+        if len(verts) + len(new_verts) > 65535:
+            notes.append(f"{name}: a part would have too many corners after moving; it wasn't moved.")
+            return item
+        moved, pos = 0, []
+        for i, v in zip(rows, verts):
+            to = _moved(v, moves)
+            if to is not v:
+                moved += 1
+                lines[i] = _with_position(lines[i], 0, to)
+            pos.append(to[:3])
+        added = []
+        for v in new_verts:
+            to = _moved(v, moves)
+            moved += to is not v
+            pos.append(to[:3])
+            added.append(_vertex_line(_fix(list(to), parts), parts, indent))
+        if not moved:
+            return item
+        total += moved
+        lo, hi = _bounds(pos)
+        reach.extend([lo, hi])
+        vtext = "\n".join(lines) + "".join("\n" + a for a in added) + raw[len(body):]
+        if cut:
+            itext = idata.group(2)
+            iind_m = re.match(r"\s*\n(\s*)", itext)
+            iind = iind_m.group(1) if iind_m else indent
+            rows_i = [iind + " ".join(str(i) for i in new_idx[r:r + 24]) for r in range(0, len(new_idx), 24)]
+            itext = "\n" + "\n".join(rows_i) + itext[len(itext.rstrip()):]
+        else:
+            itext = idata.group(2)
+        item = (item[:vdata.start(2)] + vtext + item[vdata.end(2):idata.start(2)]
+                + itext + item[idata.end(2):])
+        head_end = item.index("<VertexBuffer>")
+        head = item[:head_end]
+        for tag, v in (("BoundingBoxMin", lo), ("BoundingBoxMax", hi)):
+            mm, _ = _vec_attr(head, tag)
+            if mm:
+                head = _set_vec(head, mm, v)
+        return head + item[head_end:]
+
+    text = _GITEM.sub(one, xml)
+    if reach:  # the whole model's box and ball take in what moved
+        lo, hi = _bounds(reach)
+        start = text.find("<ShaderGroup>")
+        top, rest = (text[:start], text[start:]) if start > 0 else (text, "")
+        top = _grow(top, "BoundingBoxMin", "BoundingBoxMax", lo, hi)
+        cm, centre = _vec_attr(top, "BoundingSphereCenter")
+        rm = re.search(r'<BoundingSphereRadius value="([^"]+)"', top)
+        if cm and rm:
+            need = max(math.dist(centre, c) for c in _box_corners(lo, hi))
+            if need > float(rm.group(1)):
+                top = top[:rm.start(1)] + _num(need) + top[rm.end(1):]
+        text = top + rest
+    return CutResult(text, total, notes)
+
+
+def move_collision_xml(xml: str, moves: list, name: str = "collision") -> CutResult:
+    """Moves part of a .ybn XML (moves in world space): triangles, and boxes
+    a move reaches (made triangles), are cut as in move_model_xml; round
+    shapes (capsules, spheres...) move with their corners. Each part that
+    moved, and the whole, get their boxes widened to hold them."""
+    notes, total, reach = [], 0, []
+    starts = [m.start() for m in _CHILD.finditer(xml)] + [len(xml)]
+    out, last = [], 0
+    for a, b in zip(starts, starts[1:]):
+        seg = xml[a:b]
+        vm = re.search(r"(<Vertices>)(.*?)(</Vertices>)", seg, re.S)
+        pm = re.search(r"(<Polygons>)(.*?)(</Polygons>)", seg, re.S)
+        cm = re.search(r"<GeometryCenter " + _VEC, seg)
+        if not (vm and pm and cm):
+            continue
+        tm = re.search(r"<CompositeTransform>(.*?)</CompositeTransform>", seg, re.S)
+        if tm and [float(v) for v in tm.group(1).split()] != [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]:
+            notes.append(f"{name}: a part placed with a turn wasn't moved.")
+            continue
+        km = re.search(r"(<VertexColours>)(.*?)(</VertexColours>)", seg, re.S)
+        centre = tuple(float(v) for v in cm.groups())
+        local = [(box.moved(lambda w, c=centre: _sub(w, c)), off, band) for box, off, band in moves]
+        vlines = [l for l in vm.group(2).splitlines() if l.strip()]
+        verts = [tuple(float(x) for x in l.replace(",", " ").split()) for l in vlines]
+        if km:  # a colour per corner, carried along (blended for new corners)
+            klines = [l for l in km.group(2).splitlines() if l.strip()]
+            if len(klines) != len(verts):
+                notes.append(f"{name}: a part's corner colours didn't match its corners; it wasn't moved.")
+                continue
+            verts = [v + tuple(float(x) for x in k.replace(",", " ").split()) for v, k in zip(verts, klines)]
+        indent = vlines[0][:len(vlines[0]) - len(vlines[0].lstrip())] if vlines else ""
+        kept, new_verts, known, cut = [], [], {}, 0
+
+        def emit(ind, mat, pieces, own):
+            for piece in pieces:
+                ids = []
+                for v in piece:
+                    if v in own:
+                        ids.append(own[v])
+                    else:
+                        if v not in known:
+                            new_verts.append(v)
+                            known[v] = len(verts) + len(new_verts) - 1
+                        ids.append(known[v])
+                for k in range(1, len(ids) - 1):
+                    kept.append(f'{ind}<Triangle m="{mat}" v1="{ids[0]}" v2="{ids[k]}" v3="{ids[k + 1]}" '
+                                f'f1="0" f2="0" f3="0" />')
+
+        for line in pm.group(2).splitlines():
+            if not line.strip():
+                continue
+            t, bm = _TRI.match(line), _BOX.match(line)
+            if bm:
+                ids = [int(bm.group(i)) for i in (3, 4, 5, 6)]
+                faces = box_triangles([verts[i] for i in ids])
+                shaped = [_reshape(f, local) for f in faces]
+                if any(s is not None for s in shaped):
+                    cut += 1
+                    emit(bm.group(1), bm.group(2),
+                         [pc for f, s in zip(faces, shaped) for pc in (s if s is not None else [f])],
+                         {verts[i]: i for i in ids})
+                    continue
+            elif t:
+                ids = [int(t.group(i)) for i in (3, 4, 5)]
+                tri = [verts[i] for i in ids]
+                pieces = _reshape(tri, local)
+                if pieces is not None and len(pieces) > 1:
+                    cut += 1
+                    emit(t.group(1), t.group(2), pieces, {v: i for v, i in zip(tri, ids)})
+                    continue
+            kept.append(line)
+        if len(verts) + len(new_verts) > 32767:
+            notes.append(f"{name}: a part would have too many corners after moving; it wasn't moved.")
+            continue
+        moved_n, all_pos, rows = 0, [], []
+        for v in verts + new_verts:
+            to = _moved(v, local)
+            moved_n += to is not v
+            all_pos.append((to[0] + centre[0], to[1] + centre[1], to[2] + centre[2]))
+            rows.append(to)
+        if not moved_n:
+            continue
+        total += moved_n
+        lo, hi = _bounds(all_pos)
+        reach.extend([lo, hi])
+        vtail = vm.group(2)[len(vm.group(2).rstrip()):]
+        vtext = "".join(f"\n{indent}{_num(v[0])}, {_num(v[1])}, {_num(v[2])}" for v in rows) + vtail
+        edits = [(vm.start(2), vm.end(2), vtext)]
+        if km:
+            ktail = km.group(2)[len(km.group(2).rstrip()):]
+            ktext = "".join(f"\n{indent}" + ", ".join(str(max(0, min(255, int(round(x))))) for x in v[3:7])
+                            for v in rows) + ktail
+            edits.append((km.start(2), km.end(2), ktext))
+        if cut:
+            ptail = pm.group(2)[len(pm.group(2).rstrip()):]
+            edits.append((pm.start(2), pm.end(2), "\n" + "\n".join(kept) + ptail))
+        for start, end, text in sorted(edits, reverse=True):  # back to front: offsets stay right
+            seg = seg[:start] + text + seg[end:]
+        seg = _grow(seg, "BoxMin", "BoxMax", lo, hi)
+        out.append(xml[last:a])
+        out.append(seg)
+        last = b
+    out.append(xml[last:])
+    text = "".join(out)
+    if reach:
+        lo, hi = _bounds(reach)
+        text = _grow(text, "BoxMin", "BoxMax", lo, hi)  # the first pair is the whole file's
+    return CutResult(text, total, notes)
 
 
 def cut_collision_xml(xml: str, boxes: list[CutBox], name: str = "collision") -> CutResult:
@@ -586,46 +1143,161 @@ def game_paths(b: Building) -> list[str]:
 
 def write_xml(p: Project, xml_dir: str, codewalker: str, collisions: bool = True,
               cache: str | None = None) -> tuple[list[str], list[str]]:
-    """Writes the cut copies of the buildings' files that openings reach
-    into xml_dir, with the textures models need next to them. Returns (XML
-    paths in load order, notes). Reads the game's files the first time
-    (gamefiles.export): call it off the UI thread."""
+    """Writes the copies of the buildings' files that move boxes move,
+    openings cut or texture areas paint into xml_dir, with the textures models need next to
+    them. Returns (XML paths in load order, notes). Reads the game's files
+    the first time (gamefiles.export): call it off the UI thread."""
     paths, notes = [], []
     for b in p.buildings:
-        boxes = cut_boxes(p, b)
-        if not boxes:
+        boxes, paints, moves = cut_boxes(p, b), painting(p, b), moving(p, b)
+        if not boxes and not paints and not moves:
             continue
-        wanted = [m.ydr for m in cut_models(b)] + (list(b.collisions) if collisions else [])
+        solid = list(b.collisions) if collisions and (boxes or moves) else []
+        wanted = [m.ydr for m in cut_models(b)] + solid
         xml = gamefiles.export(wanted, codewalker, cache)
         os.makedirs(xml_dir, exist_ok=True)
+        textures = _paint_textures(paints, xml_dir, codewalker, cache, notes) if paints else {}
         for m in cut_models(b):
-            local = [box.moved(lambda w, m=m: world_to_model(m, w)) for box in boxes]
+            to_model = lambda w, m=m: world_to_model(m, w)
             with open(xml[m.ydr], encoding="utf-8") as fh:
-                r = cut_model_xml(fh.read(), local, m.archetype)
-            notes += r.notes
-            if not r.cut:
+                text = fh.read()
+            changed = False
+            if moves:
+                r = move_model_xml(text, [(box.moved(to_model), _vec_to_model(m, off), band)
+                                          for box, off, band in moves], m.archetype)
+                notes += r.notes
+                if r.cut:
+                    text, changed = r.text, True
+            if boxes:
+                r = cut_model_xml(text, [box.moved(to_model) for box in boxes], m.archetype)
+                notes += r.notes
+                if r.cut:
+                    text, changed = r.text, True
+            if paints and m is b.models[0]:
+                local = []
+                for a, box in paints:
+                    if id(a) in textures:
+                        s = textures[id(a)]
+                        local.append((box.moved(to_model), s[0], s[1]))
+                r = paint_model_xml(text, local, m.archetype)
+                notes += r.notes
+                if r.cut:
+                    text, changed = r.text, True
+            if not changed:
                 continue
             name = file_name(m.ydr)
             paths.append(os.path.join(xml_dir, name + ".xml"))
             with open(paths[-1], "w", encoding="utf-8") as fh:
-                fh.write(r.text)
+                fh.write(text)
             tex = os.path.join(os.path.dirname(xml[m.ydr]), os.path.splitext(name)[0])
             if os.path.isdir(tex):
                 for t in os.listdir(tex):
                     shutil.copyfile(os.path.join(tex, t), os.path.join(xml_dir, t))
-        for c in (b.collisions if collisions else []):
+        for c in solid:
             with open(xml[c], encoding="utf-8") as fh:
-                r = cut_collision_xml(fh.read(), boxes, file_name(c))
-            notes += r.notes
-            if r.cut:
+                text = fh.read()
+            changed = False
+            for step, arg in ((move_collision_xml, moves), (cut_collision_xml, boxes)):
+                if arg:
+                    r = step(text, arg, file_name(c))
+                    notes += r.notes
+                    if r.cut:
+                        text, changed = r.text, True
+            if changed:
                 paths.append(os.path.join(xml_dir, file_name(c) + ".xml"))
                 with open(paths[-1], "w", encoding="utf-8") as fh:
-                    fh.write(r.text)
+                    fh.write(text)
     return paths, notes
+
+
+def _paint_textures(paints, xml_dir: str, codewalker: str, cache, notes: list) -> dict:
+    """{id(area): (texture name, metres per repeat)} for the areas painting a
+    building, each texture's .dds put in xml_dir (for the model to embed):
+    MLO Studio's plaster, or the game's, read from its texture dictionary.
+    An area whose texture can't be found is left out, with a note."""
+    from . import cwview, walls  # walls needs this module: import late
+    out, where = {}, None
+    for a, _ in paints:
+        txd, texture, size = walls.surface(a.tex)
+        if not txd:
+            with open(os.path.join(xml_dir, texture + ".dds"), "wb") as fh:
+                fh.write(meshgen.plaster_dds())
+            out[id(a)] = (texture, size)
+            continue
+        ytd = (a.tex or {}).get("ytd")
+        if not ytd:
+            if where is None:
+                where = dict(cwview.read_ytds() or [])
+            ytd = where.get(txd)
+        if not ytd:
+            notes.append(f"Couldn't find the texture file {txd}: choose the area's texture again.")
+            continue
+        xml = gamefiles.export([ytd], codewalker, cache)[ytd]
+        # CodeWalker writes the textures into a folder named after the file
+        folder = os.path.join(os.path.dirname(xml), os.path.basename(xml).split(".")[0])
+        dds = next((os.path.join(folder, f) for f in
+                    (os.listdir(folder) if os.path.isdir(folder) else [])
+                    if f.lower() == texture.lower() + ".dds"), None)
+        if not dds:
+            notes.append(f"{texture} isn't in {txd}: choose the area's texture again.")
+            continue
+        shutil.copyfile(dds, os.path.join(xml_dir, texture + ".dds"))
+        out[id(a)] = (texture, size)
+    return out
 
 
 # ------------------------------------------------------------ drawing
 _outline_cache: dict = {}
+
+
+_edge_cache: dict = {}
+CREASE = math.cos(math.radians(20))  # faces meeting more sharply than this show their edge
+
+
+def feature_edges(tris) -> list:
+    """The edges worth drawing of a mesh: where it ends, and where faces
+    meet at an angle (not the diagonals across flat faces). Triangles are
+    three positions each; the edges are pairs of positions."""
+    faces: dict = {}
+    for tri in tris:
+        n = _cross(_sub(tri[1], tri[0]), _sub(tri[2], tri[0]))
+        L = math.sqrt(_dot(n, n))
+        if L < 1e-9:
+            continue
+        n = (n[0] / L, n[1] / L, n[2] / L)
+        for i in range(3):
+            a, b = tri[i], tri[(i + 1) % 3]
+            ka, kb = tuple(round(x, 3) for x in a), tuple(round(x, 3) for x in b)
+            if ka == kb:
+                continue
+            key = (ka, kb) if ka < kb else (kb, ka)
+            faces.setdefault(key, []).append(n)
+    out = []
+    for (a, b), ns in faces.items():
+        if len(ns) == 1 or any(_dot(ns[0], n) < CREASE for n in ns[1:]):
+            out.append((a, b))
+    return out
+
+
+def model_edges(p: Project, b: Building, cache: str | None = None) -> list | None:
+    """The building's main model as edges in MLO-local space (for the side
+    views: see feature_edges), from its most detailed version. None until
+    its model has been read (gamefiles.export)."""
+    m = b.models[0]
+    path = gamefiles.xml_path(m.ydr, cache)
+    if not os.path.isfile(path):
+        return None
+    key = (path, os.path.getmtime(path), tuple(m.pos), tuple(m.rot), p.pos_x, p.pos_y, p.pos_z, p.heading)
+    if key not in _edge_cache:
+        with open(path, encoding="utf-8") as fh:
+            xml = fh.read()
+        hi = re.search(r"<DrawableModelsHigh>.*?</DrawableModelsHigh>", xml, re.S)
+        edges = feature_edges(model_triangles(hi.group(0) if hi else xml))
+        to = lambda v: world_to_local(p, model_to_world(m, v))
+        if len(_edge_cache) > 16:
+            _edge_cache.clear()
+        _edge_cache[key] = [(to(a), to(c)) for a, c in edges]
+    return _edge_cache[key]
 
 
 def wall_lines(p: Project, b: Building, cache: str | None = None) -> list | None:

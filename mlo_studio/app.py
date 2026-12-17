@@ -10,9 +10,10 @@ import tkinter as tk
 import webbrowser
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
-from .model import (Building, Project, Room, Portal, Opening, Entity, EntitySet, TextureArea,
+from .model import (Building, BoxArea, BuildingMove, Project, Room, Portal, Opening, Entity, EntitySet,
+                    TextureArea,
                     LIMBO, UNLISTED, example_project)
-from .canvas import PlanCanvas
+from .canvas import PlanCanvas, move_offset
 from .elevation import ElevationCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
@@ -26,11 +27,12 @@ TIMECYCLE_EXAMPLES = ["int_GasStation", "int_Hospital_Blue", "INT_garage",
                       "int_motelroom", "int_clotheslow_large", "INT_NO_fogALPHA"]
 TOOLS = [("select", "Select / move  (S)"), ("room", "Draw room  (R)"),
          ("portal", "Draw portal  (P)"), ("opening", "Draw opening  (O)"),
-         ("area", "Draw texture area  (T)"),
+         ("area", "Draw texture area  (T)"), ("move", "Move part of a building  (M)"),
          ("entity", "Place entity  (E)")]
-TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "o": "opening", "t": "area", "e": "entity"}
+TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "o": "opening", "t": "area", "m": "move",
+             "e": "entity"}
 AREA_TARGET_LABELS = {"walls": "Walls", "floor": "Floors", "ceiling": "Ceilings",
-                      "exterior": "Outside walls"}
+                      "exterior": "Outside walls", "building": "Game building"}
 
 
 def area_paints(a) -> str:
@@ -66,6 +68,12 @@ HELP_TEXT = {
             "builds: whatever of them is inside its box gets its texture. E.g. tiles on "
             "the lower walls: draw it over the room, paint Walls, Top Z 1.2 above the "
             "floor. Select it by its edge; where areas overlap, the later one wins.",
+    "move": "A move box moves part of the game's buildings: whatever of their models "
+            "and collision is inside the box moves by Move X / Y / Z, as one piece. "
+            "Round it, a band Edge blend wide stretches so nothing tears; past that "
+            "nothing changes. E.g. a door too low: box the whole door and frame (Bottom Z "
+            "/ Top Z in a side view) and Move Z up. Moves happen before openings cut, "
+            "so draw those where things end up.",
     "building": "One of the game's own buildings, around your interior. Openings drawn "
                 "on its walls cut doorways and windows through it and its collision. "
                 "The build then includes cut copies of its files, with the game's names, "
@@ -130,6 +138,17 @@ class PropsPanel(ttk.Frame):
                 ("East X", "x2", "float", None), ("North Y", "y2", "float", None),
                 ("Bottom Z", "z1", "float", None), ("Top Z", "z2", "float", None),
             ]
+        if isinstance(obj, BuildingMove):
+            return "Move box", "move", [
+                ("Name (optional)", "name", "str", None),
+                ("Locked", "locked", "bool", None),
+                ("Move X (m)", "dx", "float", None), ("Move Y (m)", "dy", "float", None),
+                ("Move Z (m)", "dz", "float", None),
+                ("Edge blend (m)", "blend", "float", None),
+                ("West X", "x1", "float", None), ("South Y", "y1", "float", None),
+                ("East X", "x2", "float", None), ("North Y", "y2", "float", None),
+                ("Bottom Z", "z1", "float", None), ("Top Z", "z2", "float", None),
+            ]
         if isinstance(obj, Opening):
             return "Opening", "opening", [
                 ("Locked", "locked", "bool", None),
@@ -160,6 +179,9 @@ class PropsPanel(ttk.Frame):
                 ("Flags (advanced)", "flags", "int", None),
             ]
             if walls.wall_of(p, obj) is not None:  # a wall MLO Studio makes: its type's size
+                at = fields.index(("Heading (deg)", "heading", "float", None)) + 1
+                fields[at:at] = [("Lean, around its length (deg)", "rot_x", "float", None),
+                                 ("Tip, around its width (deg)", "rot_y", "float", None)]
                 fields += [("Wall width (m)", "wt_width", "float", None),
                            ("Wall height (m)", "wt_height", "float", None),
                            ("Wall thickness (m)", "wt_thickness", "float", None)]
@@ -229,6 +251,7 @@ class PropsPanel(ttk.Frame):
                 lines.append("  (none found: you'd still bump into the wall)")
             cut = len(buildings.cut_boxes(self.app.project, obj))
             lines.append(f"Openings reaching it: {cut}")
+            lines.append(f"Move boxes moving it: {len(buildings.moving(self.app.project, obj))}")
             ttk.Label(self, text="\n".join(lines), foreground="#666", justify="left").grid(
                 row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
             row += 1
@@ -410,7 +433,7 @@ class PropsPanel(ttk.Frame):
         if not self._set(t, attr, new):
             self.refresh_values()
             return
-        if isinstance(t, (Room, TextureArea)):
+        if isinstance(t, (Room, BoxArea)):
             t.normalize()
         if isinstance(t, Entity) and attr == "archetype":
             self.app.last_archetype = new
@@ -882,7 +905,7 @@ class App(tk.Tk):
         self.selection = None
         if sel_id is not None:
             for obj in (project.rooms + project.portals + project.openings + project.texture_areas
-                        + project.entities + project.buildings):
+                        + project.building_moves + project.entities + project.buildings):
                 if obj.id == sel_id:
                     self.selection = obj
         self.props.obj = "unset"
@@ -896,7 +919,7 @@ class App(tk.Tk):
     def lock_rooms(self, lock=True):
         """Locks every room (or unlocks everything)."""
         p = self.project
-        for obj in p.rooms if lock else p.rooms + p.portals + p.openings + p.texture_areas + p.entities:
+        for obj in p.rooms if lock else p.rooms + p.portals + p.openings + p.texture_areas + p.building_moves + p.entities:
             obj.locked = lock
         if lock and isinstance(self.selection, Room):
             self.selection = None
@@ -935,6 +958,8 @@ class App(tk.Tk):
                                                      f"{o.depth:.2f} m deep"),
                   ("Texture areas", p.texture_areas,
                    lambda a: f"{area_paints(a)}: {texpicker.describe(a.tex)}"),
+                  ("Building moves", p.building_moves,
+                   lambda m: (f"{m.name}: " if m.name else "") + move_offset(m)),
                   ("Entities", p.entities,
                    lambda e: e.archetype + (f"   [{e.entity_set}]" if e.entity_set else "")),
                   ("Game buildings", p.buildings, lambda b: b.name)]

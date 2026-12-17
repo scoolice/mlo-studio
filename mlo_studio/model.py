@@ -264,26 +264,20 @@ class Opening(_Upright):
     locked: bool = False
 
 
-AREA_TARGETS = ("walls", "floor", "ceiling", "exterior")
+AREA_TARGETS = ("walls", "floor", "ceiling", "exterior", "building")  # building: the game's (buildings.py)
 
 
 @dataclass
-class TextureArea:
-    """A box that repaints part of the surfaces MLO Studio builds (walls.py)
-    with its own texture: whatever of its targets (rooms' walls, floors or
-    ceilings, the outside walls: any of them) lies inside the box. Drawn
-    last, wins."""
+class BoxArea:
+    """An upright box in MLO-local space, drawn and resized like a room
+    without walls: what TextureArea and BuildingMove have in common."""
     x1: float
     y1: float
     x2: float
     y2: float
     z1: float = 0.0
     z2: float = 3.0
-    targets: list = field(default_factory=lambda: ["walls"])  # some of AREA_TARGETS
-    tex: dict | None = None         # as Room.walls_tex
-    name: str = ""
-    id: str = field(default_factory=new_id)
-    locked: bool = False
+
 
     def normalize(self) -> None:
         if self.x1 > self.x2:
@@ -308,6 +302,35 @@ class TextureArea:
     def contains_xy(self, x: float, y: float, eps: float = 1e-6) -> bool:
         (x1, y1, _), (x2, y2, _) = self.bounds()
         return x1 - eps <= x <= x2 + eps and y1 - eps <= y <= y2 + eps
+
+
+@dataclass
+class TextureArea(BoxArea):
+    """A box that repaints part of the surfaces MLO Studio builds (walls.py)
+    with its own texture: whatever of its targets (rooms' walls, floors or
+    ceilings, the outside walls: any of them) lies inside the box. Drawn
+    last, wins."""
+    targets: list = field(default_factory=lambda: ["walls"])  # some of AREA_TARGETS
+    tex: dict | None = None         # as Room.walls_tex
+    name: str = ""
+    id: str = field(default_factory=new_id)
+    locked: bool = False
+
+
+@dataclass
+class BuildingMove(BoxArea):
+    """A box that moves part of the game's buildings (buildings.py): what
+    of their models and collisions is inside it moves by (dx, dy, dz)
+    metres, in MLO-local directions, as one piece (faces are cut at the
+    box). In a band `blend` metres wide round it, faces stretch so nothing
+    tears; beyond that nothing changes. Boxes add up."""
+    dx: float = 0.0
+    dy: float = 0.0
+    dz: float = 0.0
+    blend: float = 0.25             # metres round the box where faces stretch to meet
+    name: str = ""
+    id: str = field(default_factory=new_id)
+    locked: bool = False
 
 
 def _area_dict(x: dict) -> dict:
@@ -352,6 +375,11 @@ class Entity:
     y: float = 0.0
     z: float = 0.0
     heading: float = 0.0       # degrees, rotation around Z
+    # Placed walls only (walls.py), degrees, about the wall's base corner:
+    # around its own length (leans it over), then across it (tips one end
+    # up), then the heading.
+    rot_x: float = 0.0
+    rot_y: float = 0.0
     lod_dist: float = 100.0
     flags: int = 1572864
     entity_set: str = ""       # name of entity set, "" = always present
@@ -396,6 +424,7 @@ class Project:
     openings: list = field(default_factory=list)  # holes in the walls rooms build, and in buildings (Opening)
     buildings: list = field(default_factory=list)  # the game's buildings openings cut (Building)
     texture_areas: list = field(default_factory=list)  # parts of surfaces with their own texture (TextureArea)
+    building_moves: list = field(default_factory=list)  # parts of the game's buildings moved (BuildingMove)
     entities: list = field(default_factory=list)
     entity_sets: list = field(default_factory=list)
     # Set when imported from an existing .ytyp (see the note at the top).
@@ -530,7 +559,7 @@ class Project:
 
     def remove(self, obj) -> None:
         for lst in (self.rooms, self.portals, self.openings, self.entities, self.buildings,
-                    self.texture_areas):
+                    self.texture_areas, self.building_moves):
             if obj in lst:
                 lst.remove(obj)
         if isinstance(obj, Room):
@@ -572,7 +601,7 @@ class Project:
         d.pop("version", None)
         p = cls(**{k: v for k, v in d.items()
                    if k not in ("rooms", "portals", "openings", "entities", "entity_sets", "buildings",
-                                "texture_areas")})
+                                "texture_areas", "building_moves")})
         p.rooms = [Room(**r) for r in d.get("rooms", [])]
         p.portals = [Portal(**x) for x in d.get("portals", [])]
         p.openings = [Opening(**x) for x in d.get("openings", [])]
@@ -581,6 +610,7 @@ class Project:
         p.buildings = [Building(**{**b, "models": [GameModel(**m) for m in b.get("models", [])]})
                        for b in d.get("buildings", [])]
         p.texture_areas = [TextureArea(**_area_dict(x)) for x in d.get("texture_areas", [])]
+        p.building_moves = [BuildingMove(**x) for x in d.get("building_moves", [])]
         return p
 
     def save(self, path: str) -> None:
