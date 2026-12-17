@@ -21,7 +21,9 @@ From them this writes, as CodeWalker XML:
 
   * a model per room shell and the exterior (.ydr.xml, with MLO Studio's
     plaster as a .dds). Each surface (a room's walls, floor and ceiling, and
-    the outside) can use a game texture instead (Room.walls_tex...). A model
+    the outside) can use a game texture instead (Room.walls_tex...), and
+    texture areas (Project.texture_areas) repaint the parts of them inside
+    their box, cutting faces at the box's sides (painted). A model
     can only look in one game texture dictionary, so a shell using two gets a
     second model (<shell>_2) for the other's surfaces,
   * <interior>_walls.ytyp.xml defining those models as archetypes,
@@ -469,15 +471,94 @@ def surface_of(p: Project, key: str, kind: str) -> tuple:
     return surface(getattr(r, f"{kind}_tex") if r else None)
 
 
+# ------------------------------------------------------------------ texture areas
+# A face is a flat convex polygon: [((x, y, z), (u, v)), ...]. Texture areas
+# (Project.texture_areas) cut faces along their box's sides; the parts inside
+# get the area's texture.
+def _solid(poly) -> list:
+    """The polygon, or [] if it has (next to) no area left."""
+    if len(poly) < 3:
+        return []
+    a = poly[0][0]
+    n = [0.0, 0.0, 0.0]
+    for (b, _), (c, _) in zip(poly[1:], poly[2:]):
+        u, v = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
+        n = [n[0] + u[1] * v[2] - u[2] * v[1], n[1] + u[2] * v[0] - u[0] * v[2],
+             n[2] + u[0] * v[1] - u[1] * v[0]]
+    return poly if math.hypot(*n) / 2 > 1e-8 else []
+
+
+def _split(poly, axis: int, at: float, above: bool):
+    """A face cut by the plane coordinate[axis] == at: (the part on the kept
+    side, >= at if `above`, else <= at; the part on the other), each [] if
+    there's none. Points on the plane count as both."""
+    def side(v):
+        s = v[0][axis] - at
+        return 0.0 if abs(s) <= meshgen.EPS else (s if above else -s)
+    kept, other = [], []
+    for a, b in zip(poly, poly[1:] + poly[:1]):
+        da, db = side(a), side(b)
+        if da >= 0:
+            kept.append(a)
+        if da <= 0:
+            other.append(a)
+        if da * db < 0:  # the edge crosses: a new point on both sides
+            t = da / (da - db)
+            v = (tuple(pa + (pb - pa) * t for pa, pb in zip(a[0], b[0])),
+                 tuple(ua + (ub - ua) * t for ua, ub in zip(a[1], b[1])))
+            kept.append(v)
+            other.append(v)
+    return _solid(kept), _solid(other)
+
+
+def _clip_box(poly, box):
+    """(the part of a face inside the box or [], [the parts outside])."""
+    (x1, y1, z1), (x2, y2, z2) = box
+    inside, outside = poly, []
+    for axis, lo, hi in ((0, x1, x2), (1, y1, y2), (2, z1, z2)):
+        for at, above in ((lo, True), (hi, False)):
+            inside, out = _split(inside, axis, at, above)
+            if out:
+                outside.append(out)
+            if not inside:
+                return [], [poly]
+    return inside, outside
+
+
+def painted(p: Project, key: str, kind: str, poly) -> list:
+    """A face of a room's walls, floor or ceiling (key: its id; LIMBO and any
+    kind: the outside) as [(surface, polygon)]: cut where texture areas for
+    that target cover it, the last one drawn on top."""
+    base = surface_of(p, key, kind)
+    target = "exterior" if key == LIMBO else kind
+    areas = [a for a in reversed(p.texture_areas) if target in a.targets]
+    out, rest = [], [poly]
+    for a in areas:
+        left = []
+        for q in rest:
+            inside, outside = _clip_box(q, a.bounds())
+            if inside:
+                out.append((surface(a.tex), inside))
+            left += outside
+        rest = left
+    return out + [(base, q) for q in rest]
+
+
 def shell_parts(p: Project) -> dict:
     """room id (LIMBO for the outside) -> {surface: Mesh} of what is seen
     from there, with each surface's UVs at its size."""
     out: dict = {}
 
     def add(key, corners, normal, uvs, kind="walls"):
-        s = surface_of(p, key, kind)
-        m = out.setdefault(key, {}).setdefault(s, meshgen.Mesh())
-        m.quad(list(corners), normal, [(u / s[2], v / s[2]) for u, v in uvs])
+        for s, poly in painted(p, key, kind, list(zip(corners, uvs))):
+            m = out.setdefault(key, {}).setdefault(s, meshgen.Mesh())
+            pts = [c for c, _ in poly]
+            tex = [(u / s[2], v / s[2]) for _, (u, v) in poly]
+            if len(poly) == 4:
+                m.quad(pts, normal, tex)
+            else:  # a triangle, or a cut face: a fan (faces are convex)
+                for i in range(1, len(poly) - 1):
+                    m.tri([pts[0], pts[i], pts[i + 1]], normal, [tex[0], tex[i], tex[i + 1]])
 
     def face(key, kind, *args):
         m = meshgen.Mesh()
@@ -487,13 +568,10 @@ def shell_parts(p: Project) -> dict:
 
     def polygon(key, kind, pts, z, up):
         """A flat polygon (meshgen.flat_polygon), on that surface at its size."""
-        s = surface_of(p, key, kind)
-        m = out.setdefault(key, {}).setdefault(s, meshgen.Mesh())
         tmp = meshgen.Mesh()
         meshgen.flat_polygon(tmp, pts, z, up)
         for i in range(0, len(tmp.positions), 3):
-            m.tri(tmp.positions[i:i + 3], tmp.normals[i],
-                  [(u / s[2], v / s[2]) for u, v in tmp.uvs[i:i + 3]])
+            add(key, tmp.positions[i:i + 3], tmp.normals[i], tmp.uvs[i:i + 3], kind)
 
     for piece in room_pieces(p) + placed_pieces(p):
         for corners, normal, uvs in piece.slab.mesh(bottom=True).quads():

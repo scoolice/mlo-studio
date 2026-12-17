@@ -5,7 +5,7 @@ import math
 import tkinter as tk
 
 from . import buildings, walls
-from .model import Building, Room, Portal, Opening, Entity, LIMBO, polygon_problem
+from .model import Building, Room, Portal, Opening, Entity, TextureArea, LIMBO, polygon_problem
 
 ROOM_COLORS = ["#4b7bec", "#20bf6b", "#a55eea", "#fd9644", "#2bcbba",
                "#eb3b5a", "#f7b731", "#778ca3"]
@@ -20,6 +20,8 @@ WALL_FILL = "#8a8f98"   # walls MLO Studio makes
 WALL_EDGE = "#c8ccd4"
 OPENING = "#c56cf0"     # holes in those walls (doorways, windows)
 BUILDING = "#b39b74"    # the game's buildings (their walls, from above)
+AREA = "#7bed9f"        # texture areas (parts of surfaces with their own texture)
+AREA_SHORT = {"walls": "walls", "floor": "floor", "ceiling": "ceiling", "exterior": "outside"}
 
 
 class PlanCanvas(tk.Canvas):
@@ -274,6 +276,21 @@ class PlanCanvas(tk.Canvas):
             if not sel.locked:
                 self._draw_room_handles(sel)
 
+        for n, a in enumerate(p.texture_areas, 1):  # parts of surfaces with their own texture
+            (x1, y1, _), (x2, y2, _) = a.bounds()
+            pts = [self.w2s(x, y) for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
+            self.create_polygon(*[c for q in pts for c in q], fill="", outline=SEL if a is sel else AREA,
+                                dash=(3, 3), width=2 if a is sel else 1)
+            lx, ly = self.w2s(x1, y1)  # the box's bottom-left
+            self.create_text(lx + 4, ly - 3, anchor="sw", fill=SEL if a is sel else AREA,
+                             font=("Segoe UI", 8, "bold"),
+                             text=f"T{n} " + (" + ".join(AREA_SHORT.get(t, t) for t in a.targets) or "nothing")
+                             + (" (locked)" if a.locked else ""))
+            if a is sel and not a.locked:
+                h = self.HANDLE / 2
+                for hx, hy in pts:
+                    self.create_rectangle(hx - h, hy - h, hx + h, hy + h, fill=SEL, outline="")
+
         for n, o in enumerate(p.openings, 1):  # holes in the walls (doorways, windows)
             a, b = self.w2s(o.x1, o.y1), self.w2s(o.x2, o.y2)
             self.create_line(*a, *b, fill=SEL if o is sel else OPENING, width=4, dash=(6, 3))
@@ -411,7 +428,7 @@ class PlanCanvas(tk.Canvas):
         if not d or "cur" not in d:
             return
         (x0, y0), (x1, y1) = d["start"], d["cur"]
-        if d["kind"] == "newroom":
+        if d["kind"] in ("newroom", "newarea"):
             pts = [self.w2s(x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
             self.create_polygon(*[c for q in pts for c in q], fill="", outline=SEL,
                                 dash=(4, 3), width=2)
@@ -440,6 +457,12 @@ class PlanCanvas(tk.Canvas):
         lines = self._line_hits(wx, wy, tol)
         if lines:  # the selected one if it's here (so it can be dragged), else the nearest
             return self.app.selection if self.app.selection in lines else lines[0]
+        # Texture areas by their edges: inside, they're usually over a whole room.
+        for a in reversed(p.texture_areas):
+            (x1, y1, _), (x2, y2, _) = a.bounds()
+            edges = ((x1, y1, x2, y1), (x2, y1, x2, y2), (x2, y2, x1, y2), (x1, y2, x1, y1))
+            if any(_seg_dist(wx, wy, *e) <= tol for e in edges):
+                return a
         rooms = [r for r in self.visible_rooms() if r.contains_xy(wx, wy)]
         if rooms:
             return min(rooms, key=lambda r: r.width * r.depth)
@@ -496,7 +519,8 @@ class PlanCanvas(tk.Canvas):
                     self._drag = {"kind": "corner", "obj": sel, "i": i, "pts": pts,
                                   "orig": sel.corners(), "orig_box": _coords(sel), "added": kind == "side"}
                     return
-            if isinstance(sel, Room) and not sel.locked and sel.outline is None:
+            if (isinstance(sel, Room) and sel.outline is None or isinstance(sel, TextureArea)) \
+                    and not sel.locked:
                 c = self._room_corner_at(sel, ev.x, ev.y)
                 if c is not None:
                     sel.normalize()
@@ -520,6 +544,8 @@ class PlanCanvas(tk.Canvas):
         sx, sy = self.snap_point(wx, wy)
         if self.tool == "room":
             self._drag = {"kind": "newroom", "start": (sx, sy), "cur": (sx, sy)}
+        elif self.tool == "area":
+            self._drag = {"kind": "newarea", "start": (sx, sy), "cur": (sx, sy)}
         elif self.tool in ("portal", "opening"):
             self._drag = {"kind": "new" + self.tool, "start": (sx, sy), "cur": (sx, sy)}
         elif self.tool == "entity":
@@ -543,7 +569,7 @@ class PlanCanvas(tk.Canvas):
             if math.hypot(ev.x - self._press[0], ev.y - self._press[1]) < self.DRAG_START:
                 return
             d["active"] = True
-        if kind in ("newroom", "newportal", "newopening"):
+        if kind in ("newroom", "newportal", "newopening", "newarea"):
             d["cur"] = self.snap_point(wx, wy)
         elif kind == "move" and isinstance(d["obj"], Building):
             self.app.set_status("That's the game's building: it can't be moved.")
@@ -604,6 +630,20 @@ class PlanCanvas(tk.Canvas):
                 p.rooms.append(r)
                 self.app.select(r)
                 self.app.changed()
+        elif kind == "newarea":
+            (x0, y0), (x1, y1) = d["start"], d["cur"]
+            if abs(x1 - x0) >= 0.2 and abs(y1 - y0) >= 0.2:
+                # As high as the room it's drawn in: then it paints that
+                # room's whole walls (or its floor, or ceiling) where drawn.
+                mid = p.room_at((x0 + x1) / 2, (y0 + y1) / 2)
+                z1, z2 = (mid.z1, mid.z2) if mid else self._default_heights()[:2]
+                a = TextureArea(x0, y0, x1, y1, z1, z2)
+                a.normalize()
+                p.texture_areas.append(a)
+                self.app.select(a)
+                self.app.changed()
+                self.app.set_status("Texture area added. Choose what it paints and its texture on "
+                                    "the right; set Bottom Z / Top Z for part of a wall's height.")
         elif kind == "newportal":
             (x0, y0), (x1, y1) = d["start"], d["cur"]
             if math.hypot(x1 - x0, y1 - y0) >= 0.2:

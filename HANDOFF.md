@@ -51,8 +51,8 @@ for anything bigger (curved walls, trim, custom models). Agreed plan, in order:
    portals and never linked to them.
 3. **Textures per surface:** ~~from the game's own texture dictionaries~~
    **done Dec 15** (see "Textures per surface" under "Walls MLO Studio
-   makes"). Later: the owner's own images, and splitting a face so parts of
-   it get different textures (see "Suggested next tasks").
+   makes"). Parts of a surface with their own texture: **texture areas**,
+   built Dec 17. Later: the owner's own images.
 4. **Prop placement:** searchable prop browser, click to drop, snap to floor
    or wall.
 5. **Doors in existing interiors** (cutting Rockstar's own wall mesh): last,
@@ -478,6 +478,32 @@ Built and working:
       may have been in use at the same time. Also, the status bar keeps
       "Starting CodeWalker... the interior shows once the world has
       loaded." (`cwview.py`) after it has loaded.
+  - **Texture areas** (the owner's "split tool", built Dec 17, unit and UI
+    tests, **checked working in the 3D view by the owner**). The owner chose
+    boxes that repaint over split lines per face, then asked for "Paints"
+    as checkboxes, so one area can paint e.g. walls and ceilings:
+    - `model.TextureArea`: a box (x1..z2), `targets`, a list of
+      `AREA_TARGETS` (walls, floor, ceiling, exterior; saves from before
+      the checkboxes had one `target`: `_area_dict`), `tex` as
+      `Room.walls_tex`.
+      `Project.texture_areas`, in drawing order: the last one wins.
+    - `walls.painted(p, key, kind, face)`: every face `shell_parts` adds
+      (quads, triangles of shaped floors, joints) goes through it. Faces
+      are convex `[(pos, uv)]`; `_clip_box` cuts one with the box's six
+      planes (`_split`, Sutherland-Hodgman keeping both sides, UVs
+      interpolated so the texture carries on across the cut). Uncut faces
+      come out exactly as before (a quad stays a quad), so projects without
+      areas build byte-identical files. A face's target is its kind, or
+      "exterior" for anything in LIMBO, so an outside area also reaches the
+      roof and the underside if its box does.
+    - Areas aren't tied to rooms: one box over two rooms paints both.
+    - UI: tool "Draw texture area (T)" (`newarea` in `canvas.py`), drawn
+      dashed green with "T<n> <target>". Selected by **their edge** in the
+      top, front and side views (inside, they're usually over a whole room,
+      which must stay clickable). Corner handles and moving as rooms; Z
+      handles in the front/side views. Panel: Name, Locked, Paints (the
+      "checks" field kind: a checkbox per target, at least one), Texture,
+      the box. In the outline under "Texture areas".
   - Not done: any test in game.
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findnear.ps1` lists the plain map models (entities in placement ymaps)
@@ -522,10 +548,9 @@ Built and working:
 3b. **The one-stop-shop plan** under "Direction" above: walls, doors,
    windows and textures per surface are done (see "Walls MLO Studio
    makes"). Next, as the owner asked on Dec 15:
-   - **Split tool for faces:** cut a wall, floor or ceiling face into parts
-     so each part can have its own texture (e.g. tiles on the lower half of
-     a wall, a different floor in one corner). Today a texture covers all
-     of a room's walls, its whole floor or its whole ceiling.
+   - ~~**Split tool for faces**~~: built Dec 17 as **texture areas** (see
+     "Texture areas" under "Walls MLO Studio makes"); to check in the 3D
+     view.
    - **Rooms that aren't rectangles, e.g. 45-degree corners:** shaped rooms
      with mitred angled walls already exist (see "Shaped rooms"), but you
      start from a rectangle and drag corners. On Dec 15 the owner decided

@@ -10,8 +10,8 @@ import tkinter as tk
 import webbrowser
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
-from .model import (Building, Project, Room, Portal, Opening, Entity, EntitySet, LIMBO, UNLISTED,
-                    example_project)
+from .model import (Building, Project, Room, Portal, Opening, Entity, EntitySet, TextureArea,
+                    LIMBO, UNLISTED, example_project)
 from .canvas import PlanCanvas
 from .elevation import ElevationCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
@@ -26,8 +26,17 @@ TIMECYCLE_EXAMPLES = ["int_GasStation", "int_Hospital_Blue", "INT_garage",
                       "int_motelroom", "int_clotheslow_large", "INT_NO_fogALPHA"]
 TOOLS = [("select", "Select / move  (S)"), ("room", "Draw room  (R)"),
          ("portal", "Draw portal  (P)"), ("opening", "Draw opening  (O)"),
+         ("area", "Draw texture area  (T)"),
          ("entity", "Place entity  (E)")]
-TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "o": "opening", "e": "entity"}
+TOOL_KEYS = {"s": "select", "r": "room", "p": "portal", "o": "opening", "t": "area", "e": "entity"}
+AREA_TARGET_LABELS = {"walls": "Walls", "floor": "Floors", "ceiling": "Ceilings",
+                      "exterior": "Outside walls"}
+
+
+def area_paints(a) -> str:
+    """What a texture area paints, in words: "Walls + ceilings"."""
+    names = [AREA_TARGET_LABELS[k] for k in AREA_TARGET_LABELS if k in a.targets]
+    return " + ".join([names[0]] + [n.lower() for n in names[1:]]) if names else "Nothing"
 SEV_ICON = {ERROR: "✖ error", WARN: "⚠ warning", INFO: "ℹ info"}
 # What each of the three 2D squares of the four views can show (the fourth
 # is CodeWalker's 3D view). The front and side views can be seen from
@@ -53,6 +62,10 @@ HELP_TEXT = {
                "wall, it gets a frame that sticks out both sides (e.g. for a garage "
                "door's roller). On one of the game's buildings, it cuts a hole through "
                "everything inside its box: make it deep enough to go through the wall.",
+    "area": "A texture area repaints part of the walls, floors or ceilings MLO Studio "
+            "builds: whatever of them is inside its box gets its texture. E.g. tiles on "
+            "the lower walls: draw it over the room, paint Walls, Top Z 1.2 above the "
+            "floor. Select it by its edge; where areas overlap, the later one wins.",
     "building": "One of the game's own buildings, around your interior. Openings drawn "
                 "on its walls cut doorways and windows through it and its collision. "
                 "The build then includes cut copies of its files, with the game's names, "
@@ -106,6 +119,16 @@ class PropsPanel(ttk.Frame):
                 ("Bottom Z", "z1", "float", None), ("Top Z", "z2", "float", None),
                 ("Flip facing", "flip", "bool", None),
                 ("Flags (advanced)", "flags", "int", None),
+            ]
+        if isinstance(obj, TextureArea):
+            return "Texture area", "area", [
+                ("Name (optional)", "name", "str", None),
+                ("Locked", "locked", "bool", None),
+                ("Paints", "targets", "checks", [(l, k) for k, l in AREA_TARGET_LABELS.items()]),
+                ("Texture", "tex", "texture", None),
+                ("West X", "x1", "float", None), ("South Y", "y1", "float", None),
+                ("East X", "x2", "float", None), ("North Y", "y2", "float", None),
+                ("Bottom Z", "z1", "float", None), ("Top Z", "z2", "float", None),
             ]
         if isinstance(obj, Opening):
             return "Opening", "opening", [
@@ -267,6 +290,15 @@ class PropsPanel(ttk.Frame):
             cb.bind("<<ComboboxSelected>>", lambda e: self._apply(attr, kind))
             cb.bind("<Return>", lambda e: self._apply(attr, kind))
             cb.bind("<FocusOut>", lambda e: self._apply(attr, kind))
+        elif kind == "checks":  # some of a few things (a list of their keys)
+            v = {}
+            box = ttk.Frame(self)
+            box.grid(row=row, column=1, columnspan=2, sticky="w")
+            for i, (label, key) in enumerate(extra):
+                v[key] = tk.BooleanVar()
+                ttk.Checkbutton(box, text=label, variable=v[key],
+                                command=lambda: self._apply(attr, kind, extra)).grid(
+                    row=i // 2, column=i % 2, sticky="w", padx=(0, 8))
         elif kind == "texture":  # a game texture, chosen in the picker
             v = tk.StringVar()
             ttk.Label(self, textvariable=v, wraplength=180).grid(row=row, column=1, sticky="w")
@@ -318,6 +350,10 @@ class PropsPanel(ttk.Frame):
             if kind == "texture":
                 v.set(texpicker.describe(val))
                 continue
+            if kind == "checks":
+                for key, var in v.items():
+                    var.set(key in val)
+                continue
             if val is None:  # e.g. a wall's door position, just after the door went
                 v.set("")
                 continue
@@ -343,6 +379,16 @@ class PropsPanel(ttk.Frame):
         v = self.vars[attr][0]
         if kind == "texture":
             return  # changed only through the picker
+        if kind == "checks":
+            new = [k for _, k in extra if v[k].get()]
+            if not new:
+                self.app.set_status("Not changed: tick at least one thing for it to paint.")
+                self.refresh_values()
+            elif new != self._get(t, attr):
+                self._set(t, attr, new)
+                self.app.changed()
+                self.refresh_values()
+            return
         if kind not in ("bool", "choice") and v.get() == self.shown.get(attr):
             return  # nothing typed: leaving a field must not change anything
         try:
@@ -364,7 +410,7 @@ class PropsPanel(ttk.Frame):
         if not self._set(t, attr, new):
             self.refresh_values()
             return
-        if isinstance(t, Room):
+        if isinstance(t, (Room, TextureArea)):
             t.normalize()
         if isinstance(t, Entity) and attr == "archetype":
             self.app.last_archetype = new
@@ -381,9 +427,13 @@ class PropsPanel(ttk.Frame):
 
     def _choose_texture(self, attr):
         t = self._target()
-        what = {"walls_tex": "walls", "floor_tex": "floor", "ceiling_tex": "ceiling",
-                "exterior_tex": "outside walls"}[attr]
-        where = f"{t.name}'s {what}" if isinstance(t, Room) else f"the {what}"
+        if isinstance(t, TextureArea):
+            n = self.app.project.texture_areas.index(t) + 1
+            where = f"texture area T{n} ({area_paints(t).lower()})"
+        else:
+            what = {"walls_tex": "walls", "floor_tex": "floor", "ceiling_tex": "ceiling",
+                    "exterior_tex": "outside walls"}[attr]
+            where = f"{t.name}'s {what}" if isinstance(t, Room) else f"the {what}"
         got = texpicker.choose(self.app, getattr(t, attr), title=f"Texture for {where}")
         if got is None or got[0] == getattr(t, attr):
             return
@@ -831,8 +881,8 @@ class App(tk.Tk):
         self.project = project
         self.selection = None
         if sel_id is not None:
-            for obj in (project.rooms + project.portals + project.openings + project.entities
-                        + project.buildings):
+            for obj in (project.rooms + project.portals + project.openings + project.texture_areas
+                        + project.entities + project.buildings):
                 if obj.id == sel_id:
                     self.selection = obj
         self.props.obj = "unset"
@@ -846,7 +896,7 @@ class App(tk.Tk):
     def lock_rooms(self, lock=True):
         """Locks every room (or unlocks everything)."""
         p = self.project
-        for obj in p.rooms if lock else p.rooms + p.portals + p.openings + p.entities:
+        for obj in p.rooms if lock else p.rooms + p.portals + p.openings + p.texture_areas + p.entities:
             obj.locked = lock
         if lock and isinstance(self.selection, Room):
             self.selection = None
@@ -883,6 +933,8 @@ class App(tk.Tk):
                   ("Portals", p.portals, None),
                   ("Openings", p.openings, lambda o: f"{o.width:.2f} x {o.height:.2f} m, "
                                                      f"{o.depth:.2f} m deep"),
+                  ("Texture areas", p.texture_areas,
+                   lambda a: f"{area_paints(a)}: {texpicker.describe(a.tex)}"),
                   ("Entities", p.entities,
                    lambda e: e.archetype + (f"   [{e.entity_set}]" if e.entity_set else "")),
                   ("Game buildings", p.buildings, lambda b: b.name)]

@@ -512,6 +512,80 @@ class ImportedInUi(unittest.TestCase):
         self.app.undo()
         self.assertIsNone(self.app.project.rooms[0].floor_tex)
 
+    def test_texture_area(self):
+        from mlo_studio import app as A
+        from mlo_studio.model import Project, Room, TextureArea
+        p = Project(name="area_test")
+        r = Room("shop", 0, 0, 6, 5, 0, 3, make_walls=True)
+        p.rooms.append(r)
+        self.app._set_project(p)
+        c = self.app.canvas
+        c.fit_view()
+        self.app.update()
+        # Draw one over the whole room with the T tool: as high as the room.
+        self.app.tool_var.set("area")
+        self.app._tool_changed()
+        c.on_down(SimpleNamespace(x=c.w2s(0, 0)[0], y=c.w2s(0, 0)[1]))
+        c.on_move(SimpleNamespace(x=c.w2s(6, 5)[0], y=c.w2s(6, 5)[1]))
+        c.on_up(SimpleNamespace(x=c.w2s(6, 5)[0], y=c.w2s(6, 5)[1]))
+        self.assertEqual(len(self.p_areas()), 1)
+        a = self.p_areas()[0]
+        self.assertIsInstance(a, TextureArea)
+        self.assertEqual((a.x1, a.y1, a.x2, a.y2, a.z1, a.z2, a.targets), (0, 0, 6, 5, 0, 3, ["walls"]))
+        self.assertIs(self.app.selection, a)
+        # Its panel: what it paints (any of them), its texture, its height.
+        props = self.app.props
+        boxes, _, extra = props.vars["targets"]
+        self.assertTrue(boxes["walls"].get())
+        boxes["ceiling"].set(True)
+        props._apply("targets", "checks", extra)
+        self.assertEqual(a.targets, ["walls", "ceiling"])
+        boxes["walls"].set(False)
+        boxes["ceiling"].set(False)
+        props._apply("targets", "checks", extra)  # nothing ticked: not allowed
+        self.assertEqual(a.targets, ["walls", "ceiling"])
+        self.assertTrue(boxes["walls"].get())
+        boxes["walls"].set(False)
+        boxes["floor"].set(True)
+        props._apply("targets", "checks", extra)
+        self.assertEqual(a.targets, ["floor", "ceiling"])
+        boxes["ceiling"].set(False)
+        props._apply("targets", "checks", extra)
+        self.assertEqual(a.targets, ["floor"])
+        props.vars["z2"][0].set("1.2")
+        props._apply("z2", "float")
+        self.assertEqual(a.z2, 1.2)
+        tiles = {"txd": "v_int_24", "name": "tiles", "size": 1.0}
+        with mock.patch.object(A.texpicker, "choose", return_value=(tiles,)):
+            props._choose_texture("tex")
+        self.assertEqual(a.tex, tiles)
+        # Selected by its edge; inside it, the room is still what a click picks.
+        self.app.tool_var.set("select")
+        self.app._tool_changed()
+        self.app.select(None)
+        self.assertIs(c.hit(*c.w2s(3, 0)), a)
+        self.assertIs(c.hit(*c.w2s(3, 2.5)), r)
+        # Its top dragged down in the front view.
+        self.app.select(a)
+        f = self.app.front
+        f.fit_view()
+        self.app.update()
+        top = [h for h in f._handles(a) if h[3] == 2][0]
+        f.on_down(SimpleNamespace(x=top[0], y=top[1]))
+        to = f.v2s(f.h(0, 0), 1.0)
+        f.on_move(SimpleNamespace(x=top[0], y=to[1]))
+        f.on_up(SimpleNamespace(x=top[0], y=to[1]))
+        self.assertAlmostEqual(a.z2, 1.0)
+        # Deleted, then back with undo.
+        self.app.delete_selected()
+        self.assertEqual(self.p_areas(), [])
+        self.app.undo()
+        self.assertEqual(len(self.p_areas()), 1)
+        self.assertEqual(self.p_areas()[0].tex, tiles)
+
+    def p_areas(self):
+        return self.app.project.texture_areas
+
 
 @unittest.skipUnless(HAVE_TK, "no display")
 class TexturePickerUi(unittest.TestCase):

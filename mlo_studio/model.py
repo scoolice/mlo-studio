@@ -264,6 +264,60 @@ class Opening(_Upright):
     locked: bool = False
 
 
+AREA_TARGETS = ("walls", "floor", "ceiling", "exterior")
+
+
+@dataclass
+class TextureArea:
+    """A box that repaints part of the surfaces MLO Studio builds (walls.py)
+    with its own texture: whatever of its targets (rooms' walls, floors or
+    ceilings, the outside walls: any of them) lies inside the box. Drawn
+    last, wins."""
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    z1: float = 0.0
+    z2: float = 3.0
+    targets: list = field(default_factory=lambda: ["walls"])  # some of AREA_TARGETS
+    tex: dict | None = None         # as Room.walls_tex
+    name: str = ""
+    id: str = field(default_factory=new_id)
+    locked: bool = False
+
+    def normalize(self) -> None:
+        if self.x1 > self.x2:
+            self.x1, self.x2 = self.x2, self.x1
+        if self.y1 > self.y2:
+            self.y1, self.y2 = self.y2, self.y1
+        if self.z1 > self.z2:
+            self.z1, self.z2 = self.z2, self.z1
+
+    @property
+    def width(self) -> float:
+        return abs(self.x2 - self.x1)
+
+    @property
+    def depth(self) -> float:
+        return abs(self.y2 - self.y1)
+
+    def bounds(self):
+        return ((min(self.x1, self.x2), min(self.y1, self.y2), min(self.z1, self.z2)),
+                (max(self.x1, self.x2), max(self.y1, self.y2), max(self.z1, self.z2)))
+
+    def contains_xy(self, x: float, y: float, eps: float = 1e-6) -> bool:
+        (x1, y1, _), (x2, y2, _) = self.bounds()
+        return x1 - eps <= x <= x2 + eps and y1 - eps <= y <= y2 + eps
+
+
+def _area_dict(x: dict) -> dict:
+    """A saved texture area; the first ones (Dec 17) had one `target`."""
+    x = dict(x)
+    if "target" in x:
+        x.setdefault("targets", [x.pop("target")])
+    return x
+
+
 @dataclass
 class GameModel:
     """One of the game's own map models, as placed in the world (see
@@ -341,6 +395,7 @@ class Project:
     portals: list = field(default_factory=list)
     openings: list = field(default_factory=list)  # holes in the walls rooms build, and in buildings (Opening)
     buildings: list = field(default_factory=list)  # the game's buildings openings cut (Building)
+    texture_areas: list = field(default_factory=list)  # parts of surfaces with their own texture (TextureArea)
     entities: list = field(default_factory=list)
     entity_sets: list = field(default_factory=list)
     # Set when imported from an existing .ytyp (see the note at the top).
@@ -474,7 +529,8 @@ class Project:
         return f"{base}{i}"
 
     def remove(self, obj) -> None:
-        for lst in (self.rooms, self.portals, self.openings, self.entities, self.buildings):
+        for lst in (self.rooms, self.portals, self.openings, self.entities, self.buildings,
+                    self.texture_areas):
             if obj in lst:
                 lst.remove(obj)
         if isinstance(obj, Room):
@@ -515,7 +571,8 @@ class Project:
         d = dict(d)
         d.pop("version", None)
         p = cls(**{k: v for k, v in d.items()
-                   if k not in ("rooms", "portals", "openings", "entities", "entity_sets", "buildings")})
+                   if k not in ("rooms", "portals", "openings", "entities", "entity_sets", "buildings",
+                                "texture_areas")})
         p.rooms = [Room(**r) for r in d.get("rooms", [])]
         p.portals = [Portal(**x) for x in d.get("portals", [])]
         p.openings = [Opening(**x) for x in d.get("openings", [])]
@@ -523,6 +580,7 @@ class Project:
         p.entity_sets = [EntitySet(**x) for x in d.get("entity_sets", [])]
         p.buildings = [Building(**{**b, "models": [GameModel(**m) for m in b.get("models", [])]})
                        for b in d.get("buildings", [])]
+        p.texture_areas = [TextureArea(**_area_dict(x)) for x in d.get("texture_areas", [])]
         return p
 
     def save(self, path: str) -> None:

@@ -249,6 +249,17 @@ covers before it repeats. The 3D view must be running the first time.
 Your interior only names the game's texture, so nothing of the game's is
 copied into your files. "Use MLO Studio plaster" puts the plaster back.
 
+Part of a surface with its own texture (tiles on the lower half of a
+wall, a different floor in one corner): use **Draw texture area (T)**.
+Drag a rectangle in the top view; it's as high as the room you drew it
+in. Then, on the right, tick what it **Paints** (walls, floors, ceilings,
+the outside walls: as many as you like), its **Texture**, and if you like its
+**Bottom Z / Top Z**. Whatever it paints inside its box gets its
+texture, so for tiles up to 1.2 m: draw it over the room, Paints: Walls,
+Top Z 1.2 m above the floor. Select an area by clicking its dashed edge
+(clicking inside it still picks the room), and move or resize it like a
+room, in any view. Where areas overlap, the one drawn later wins.
+
 ### Cutting a door into the game's building
 
 Often the interior sits inside one of the game's own buildings, and you

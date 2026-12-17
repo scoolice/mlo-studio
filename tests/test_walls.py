@@ -1,5 +1,6 @@
 """Walls MLO Studio makes: the wall shape, its XML, and the project's files."""
 import dataclasses
+import math
 import os
 import sys
 import tempfile
@@ -9,7 +10,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mlo_studio import cwconvert, meshgen, walls  # noqa: E402
-from mlo_studio.model import LIMBO, Opening, Project, Portal, Room, Entity  # noqa: E402
+from mlo_studio.model import LIMBO, Opening, Project, Portal, Room, Entity, TextureArea  # noqa: E402
 from mlo_studio.packager import build_resource, fxmanifest  # noqa: E402
 from mlo_studio.xmlgen import build_ytyp  # noqa: E402
 
@@ -356,6 +357,97 @@ class Textures(unittest.TestCase):
         self.assertEqual(q.exterior_tex, p.exterior_tex)
 
 
+def area_of(m, facing=None):
+    """A mesh's surface area in m², only of triangles facing `facing` if given."""
+    total = 0.0
+    for i in range(0, len(m.indices), 3):
+        a, b, c = (m.positions[j] for j in m.indices[i:i + 3])
+        if facing is not None and m.normals[m.indices[i]] != facing:
+            continue
+        u, v = [b[k] - a[k] for k in range(3)], [c[k] - a[k] for k in range(3)]
+        total += math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2
+    return total
+
+
+TILES = {"txd": "v_int_24", "name": "tiles", "size": 1.0}
+WOOD = {"txd": "v_int_24", "name": "wood", "size": 2.0}
+TILES_S = walls.surface(TILES)
+WOOD_S = walls.surface(WOOD)
+
+
+class TextureAreas(unittest.TestCase):
+    def test_lower_half_of_the_walls(self):
+        p, shop, _ = two_rooms()
+        p.texture_areas.append(TextureArea(0, 0, 6, 5, 0, 1.2, ["walls"], TILES))
+        parts = walls.shell_parts(p)[shop.id]
+        tiles = parts[TILES_S]
+        self.assertTrue(all(z <= 1.2 + 1e-9 for _, _, z in tiles.positions))
+        self.assertTrue(all(n[2] == 0 for n in tiles.normals))  # walls only: not the floor
+        # Above 1.2 m the walls stay plaster; the floor is all plaster.
+        plaster = parts[walls.PLASTER]
+        self.assertAlmostEqual(area_of(plaster, (0.0, 0.0, 1.0)), 30.0)
+        # Total wall area is the same as before, just split.
+        plain, plain_shop, _ = two_rooms()
+        before = area_of(walls.shell_parts(plain)[plain_shop.id][walls.PLASTER])
+        self.assertAlmostEqual(area_of(tiles) + area_of(plaster), before)
+        # The UVs carry on across the cut: the tiles' top edge is at v = -1.2.
+        self.assertAlmostEqual(min(v for _, v in tiles.uvs), -1.2)
+        # The back room and the outside are untouched.
+        self.assertNotIn(TILES_S, walls.shell_parts(p)[LIMBO])
+
+    def test_a_corner_of_the_floor(self):
+        p, shop, back = two_rooms()
+        p.texture_areas.append(TextureArea(0, 0, 2, 2, -1, 1, ["floor"], WOOD))
+        parts = walls.shell_parts(p)
+        self.assertAlmostEqual(area_of(parts[shop.id][WOOD_S]), 4.0)
+        self.assertAlmostEqual(area_of(parts[shop.id][walls.PLASTER], (0.0, 0.0, 1.0)), 26.0)
+        us = [u for u, _ in parts[shop.id][WOOD_S].uvs]
+        self.assertAlmostEqual(max(us) - min(us), 1.0)  # 2 m at 2 m per repeat
+        self.assertNotIn(WOOD_S, parts[back.id])
+
+    def test_outside(self):
+        p, shop, _ = two_rooms()
+        p.texture_areas.append(TextureArea(-1, -1, 11, 6, 0, 1, ["exterior"], TILES))
+        parts = walls.shell_parts(p)
+        self.assertIn(TILES_S, parts[LIMBO])
+        self.assertNotIn(TILES_S, parts[shop.id])
+
+    def test_last_drawn_wins(self):
+        p, shop, _ = two_rooms()
+        p.texture_areas.append(TextureArea(0, 0, 6, 5, -1, 1, ["floor"], TILES))
+        p.texture_areas.append(TextureArea(0, 0, 3, 5, -1, 1, ["floor"], WOOD))
+        parts = walls.shell_parts(p)[shop.id]
+        self.assertAlmostEqual(area_of(parts[WOOD_S]), 15.0)
+        self.assertAlmostEqual(area_of(parts[TILES_S]), 15.0)
+
+    def test_saved_and_removed(self):
+        p, _, _ = two_rooms()
+        a = TextureArea(0, 0, 2, 2, 0, 1, ["ceiling"], WOOD, name="patch")
+        p.texture_areas.append(a)
+        self.assertEqual(Project.from_dict(p.to_dict()).texture_areas, [a])
+        p.remove(a)
+        self.assertEqual(p.texture_areas, [])
+
+    def test_older_save_had_one_target(self):
+        d = {"texture_areas": [{"x1": 0, "y1": 0, "x2": 1, "y2": 1, "target": "floor"}]}
+        self.assertEqual(Project.from_dict(d).texture_areas[0].targets, ["floor"])
+
+    def test_walls_and_ceiling_at_once(self):
+        p, shop, back = two_rooms()
+        p.texture_areas.append(TextureArea(0, 0, 6, 5, 0, 3, ["walls", "ceiling"], TILES))
+        parts = walls.shell_parts(p)[shop.id]
+        self.assertAlmostEqual(area_of(parts[TILES_S], (0.0, 0.0, -1.0)), 30.0)  # the whole ceiling
+        self.assertGreater(area_of(parts[TILES_S], (1.0, 0.0, 0.0)), 0.0)        # and walls
+        self.assertAlmostEqual(area_of(parts[walls.PLASTER], (0.0, 0.0, 1.0)), 30.0)  # not the floor
+
+    def test_shaped_room(self):
+        p, r = cut_corner()
+        p.texture_areas.append(TextureArea(3, 0, 6, 4, -1, 1, ["floor"], WOOD))
+        parts = walls.shell_parts(p)[r.id]
+        # The east half of the cut-corner floor: 3 x 4 minus the 2 x 2 / 2 cut-off.
+        self.assertAlmostEqual(area_of(parts[WOOD_S]), 10.0)
+
+
 class OneKindOfDoor(unittest.TestCase):
     """Doors and windows are openings, in placed walls as in rooms' walls."""
 
@@ -532,6 +624,15 @@ class CodeWalkerConverts(unittest.TestCase):
             names = cwconvert.convert(files, d, cwconvert.find_codewalker())
             self.assertIn("test_mlo_room1_2.ydr", names)
             self.assertIn("test_mlo_room2.ydr", names)
+
+    def test_texture_areas_convert(self):
+        p, _, _ = two_rooms()
+        p.texture_areas += [TextureArea(0, 0, 10, 5, 0, 1.2, ["walls"], TILES),
+                            TextureArea(1, 1, 4, 3, -1, 1, ["floor"], WOOD)]
+        with tempfile.TemporaryDirectory() as d:
+            files = walls.write_xml(p, os.path.join(d, "xml"))
+            names = cwconvert.convert(files, d, cwconvert.find_codewalker())
+            self.assertIn("test_mlo_room1.ydr", names)
 
 
 if __name__ == "__main__":

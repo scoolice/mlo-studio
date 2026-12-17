@@ -12,9 +12,9 @@ import math
 import tkinter as tk
 
 from . import buildings, walls
-from .canvas import (AXIS, BG, BUILDING, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL_EXT, PORTAL_INT,
+from .canvas import (AREA, AXIS, BG, BUILDING, GRID_MAJOR, GRID_MINOR, OPENING, PORTAL_EXT, PORTAL_INT,
                      ROOM_COLORS, SEL, WALL_EDGE, WALL_FILL, _blend)
-from .model import Entity, Opening, Portal, Room
+from .model import Entity, Opening, Portal, Room, TextureArea
 
 # Seen from: its sideways axis, which way that axis runs across the screen
 # (-1: mirrored, as seen from the other side), and the axes' label.
@@ -162,6 +162,15 @@ class ElevationCanvas(tk.Canvas):
                 self.create_rectangle(*self.v2s(h1, z2), *self.v2s(h2, z1), fill=WALL_FILL,
                                       outline=SEL if e is sel else WALL_EDGE)
 
+        for n, ar in enumerate(p.texture_areas, 1):  # parts of surfaces with their own texture
+            h1, h2, z1, z2 = self._span(ar)
+            a, b = self.v2s(h1, z2), self.v2s(h2, z1)
+            col = SEL if ar is sel else AREA
+            self.create_rectangle(*a, *b, outline=col, width=2 if ar is sel else 1, dash=(3, 3))
+            if self.scale >= 14:
+                self.create_text(a[0] + 4, b[1] - 3, text=f"T{n}", anchor="sw", fill=col,
+                                 font=("Segoe UI", 8, "bold"))
+
         for o in self.project.openings:  # holes in the walls (doorways, windows)
             h1, h2, z1, z2 = self._span(o)
             a, b = self.v2s(h1, z2), self.v2s(h2, z1)
@@ -240,7 +249,8 @@ class ElevationCanvas(tk.Canvas):
         which height (1 bottom, 2 top). None for something locked."""
         if getattr(obj, "locked", False):
             return []
-        if isinstance(obj, Room) and obj in self._rooms():
+        if (isinstance(obj, Room) and obj in self._rooms()
+                or isinstance(obj, TextureArea) and obj in self.project.texture_areas):
             h1, h2, z1, z2 = self._span(obj)
             corners = [(h1, z1, 1, 1), (h2, z1, 2, 1), (h2, z2, 2, 2), (h1, z2, 1, 2)]
         elif (isinstance(obj, Portal) and obj in self._portals()
@@ -269,7 +279,7 @@ class ElevationCanvas(tk.Canvas):
             return
         a = "x" if self.axis == "x" else "y"
         value = self.sign * hv  # back to the local coordinate
-        if isinstance(obj, Room):  # normalized when the drag started: 1 is the low edge
+        if isinstance(obj, (Room, TextureArea)):  # normalized when the drag started: 1 is the low edge
             # Seen mirrored, the edge on the screen's left is the high one.
             setattr(obj, f"{a}{side if self.sign > 0 else 3 - side}", value)
         else:  # the portal's end on that side of the screen
@@ -294,6 +304,12 @@ class ElevationCanvas(tk.Canvas):
                 here.append(pt)
         if here:  # a portal often covers an opening: keep the selected one (to drag it)
             return self.app.selection if self.app.selection in here else here[0]
+        for ar in reversed(self.project.texture_areas):  # by their edges, as in the top view
+            h1, h2, z1, z2 = self._span(ar)
+            near_side = (abs(hv - h1) <= tol or abs(hv - h2) <= tol) and z1 - tol <= zv <= z2 + tol
+            near_end = (abs(zv - z1) <= tol or abs(zv - z2) <= tol) and h1 - tol <= hv <= h2 + tol
+            if near_side or near_end:
+                return ar
         hits = []
         for r in self._rooms():
             h1, h2, z1, z2 = self._span(r)
@@ -308,7 +324,7 @@ class ElevationCanvas(tk.Canvas):
         handle = self._handle_at(ev.x, ev.y)
         if handle:
             obj = self.app.selection
-            if isinstance(obj, Room):
+            if isinstance(obj, (Room, TextureArea)):
                 obj.normalize()
             self._drag = {"obj": obj, "handle": handle, "orig": _state(obj), "moved": False}
             return
@@ -354,7 +370,7 @@ class ElevationCanvas(tk.Canvas):
         if not d or not d["moved"]:
             return
         obj = d["obj"]
-        if isinstance(obj, Room):
+        if isinstance(obj, (Room, TextureArea)):
             obj.normalize()  # dragged past the opposite edge: still a proper box
         if isinstance(obj, (Portal, Opening)) and obj.z1 > obj.z2:
             obj.z1, obj.z2 = obj.z2, obj.z1
