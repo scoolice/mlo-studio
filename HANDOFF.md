@@ -392,8 +392,11 @@ Built and working:
       it); `footprints` gives each part's 8 corners too (top view: their
       hull; side views: `_wall_shapes`, hulls in (h, z), also for hits).
       Panel: "Lean, around its length" and "Tip, around its width" for
-      walls. A leaned wall's 3D/game result is **not yet checked** (it
-      converts).
+      walls. On Dec 17 the owner saw the 3D view stop updating after
+      setting a lean, then found it "working now". Not reproduced: the
+      panel, mesh, view files and conversion were all checked fine. If it
+      comes back, look for an exception in a Tk callback (pythonw shows
+      none) in `App.changed` / `view_in_codewalker`.
   - **Rooms that build their own walls** (`Room.make_walls`,
     `Project.wall_thickness`): `room_pieces` groups the walled rooms' edges
     by line, cuts each line where coverage or height changes, merges
@@ -566,6 +569,22 @@ Built and working:
     from the side, with a texture area, move box or opening selected only
     the edges within its depth (+-0.3 m) are bright (`_slice`).
   - Not done: any test in game.
+- **Prop browser** (Dec 17, the owner's pick; `propbrowser.py`): B key,
+  "Props..." on the toolbar, Tools menu, and "..." by an entity's Model.
+  The add-on's `props <file>` writes every archetype in CodeWalker's
+  `GameFileCache.archetypeDict` (private: reflection), MLO archetypes left
+  out: name, .ytyp path, BB min/max, "time" (`cwview.read_props`, cached in
+  `textures\props.txt`, `find_prop`). `propmesh <name> <file>` writes the
+  most detailed model's corners and triangles (positions are the first 12
+  bytes of each vertex) or "missing"; nothing while CodeWalker is still
+  loading it, so the dialog asks again every second (`_wait(again=)`).
+  The preview is drawn in Tk (`shaded`: painter's order, flat shading,
+  at most 6000 largest triangles), drag to turn. "Props only" keeps names
+  with "prop" or .ytyps under props. Placing (`canvas` entity tool, props
+  only, not wall types): Z so its box bottom is on the floor
+  (`floor_z`); within 0.6 m of a walled room's wall face it backs onto it,
+  facing into the room (`snap_to_wall`; a prop's front is +Y).
+  **Not yet tried live** (unit and UI tests only).
 - **Game-file tools** (`tools/`, PowerShell + CodeWalker.Core):
   - `findnear.ps1` lists the plain map models (entities in placement ymaps)
     near a position: what already stands where you want to build;

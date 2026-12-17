@@ -11,6 +11,7 @@ import math
 import os
 import subprocess
 import tempfile
+from dataclasses import dataclass
 
 from . import buildings, cwconvert, gamefiles, walls
 from .model import Project
@@ -405,6 +406,107 @@ def read_textures(txd: str, cache: str | None = None) -> list[tuple[str, int, in
         if len(f) == 4 and f[1].isdigit() and f[2].isdigit():
             out.append((f[0], int(f[1]), int(f[2]), os.path.join(folder, f[3]) if f[3] else ""))
     return out
+
+
+# ------------------------------------------------------------ the game's props
+# The prop browser (propbrowser.py) asks the add-on for every archetype the
+# game defines, and for one's model to draw a preview. Kept in the same
+# cache as the textures.
+@dataclass
+class GameProp:
+    name: str
+    where: str          # its .ytyp in the game's archives
+    bb_min: tuple
+    bb_max: tuple
+    timed: bool = False  # shown at some hours only
+
+    @property
+    def size(self) -> tuple:
+        return tuple(b - a for a, b in zip(self.bb_min, self.bb_max))
+
+
+def props_file(cache: str | None = None) -> str:
+    return os.path.join(cache or texture_cache(), "props.txt")
+
+
+def request_props(cache: str | None = None) -> bool:
+    """Asks the add-on for the list (see read_props). False if it isn't running."""
+    path = props_file(cache)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    return send(["props", path])
+
+
+_props_read: dict = {}
+
+
+def read_props(cache: str | None = None) -> list[GameProp] | None:
+    """Every archetype the game defines (but whole interiors), by name; None
+    until listed. Read once per file version."""
+    path = props_file(cache)
+    try:
+        stamp = os.path.getmtime(path)
+    except OSError:
+        return None
+    if _props_read.get(path, (None,))[0] != stamp:
+        out = {}
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                f = line.rstrip("\n").split("\t")
+                if len(f) < 4 or not f[0]:
+                    continue
+                try:
+                    lo = tuple(float(v) for v in f[2].split())
+                    hi = tuple(float(v) for v in f[3].split())
+                except ValueError:
+                    continue
+                if len(lo) == 3 and len(hi) == 3:
+                    out.setdefault(f[0].lower(), GameProp(f[0].lower(), f[1], lo, hi,
+                                                          len(f) > 4 and f[4] == "time"))
+        _props_read[path] = (stamp, sorted(out.values(), key=lambda g: g.name), out)
+    return _props_read[path][1]
+
+
+def find_prop(name: str, cache: str | None = None) -> GameProp | None:
+    """A prop's entry in the list (its size), if the list has been made."""
+    if read_props(cache) is None:
+        return None
+    return _props_read[props_file(cache)][2].get(name.lower())
+
+
+def mesh_file(name: str, cache: str | None = None) -> str:
+    return os.path.join(cache or texture_cache(), "meshes", name.lower() + ".txt")
+
+
+def request_mesh(name: str, cache: str | None = None) -> bool:
+    """Asks the add-on for a prop's model (see read_mesh). False if it isn't
+    running. CodeWalker may still be loading it: ask again until it's there."""
+    path = mesh_file(name, cache)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return send(["propmesh", name.lower(), path])
+
+
+def read_mesh(name: str, cache: str | None = None):
+    """(corners, triangles) of a prop's most detailed model, "missing" if the
+    game has no such prop, or None until the add-on has written it."""
+    try:
+        with open(mesh_file(name, cache), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    if lines[:1] == ["missing"]:
+        return "missing"
+    verts, tris = [], []
+    for line in lines:
+        f = line.split()
+        if len(f) == 4 and f[0] == "v":
+            verts.append((float(f[1]), float(f[2]), float(f[3])))
+        elif len(f) == 4 and f[0] == "f":
+            a, b, c = int(f[1]), int(f[2]), int(f[3])
+            if max(a, b, c) < len(verts):
+                tris.append((a, b, c))
+    return verts, tris
 
 
 def embedded_window(host: int) -> int:

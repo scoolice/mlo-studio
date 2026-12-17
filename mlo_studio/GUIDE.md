@@ -146,6 +146,13 @@ clash with existing map objects.
 6. Place entities with the Entity tool (E). Put your shell at 0,0,0 with model
    name "my_shop_shell", then add any props. Set each entity's Z to the height
    it sits at.
+   To find one of the game's props, press **B** (or "Props..." on the
+   toolbar): type part of its name (chair, plant, fridge), click one to see
+   it (drag the picture to turn it), then **Place it** and click where it
+   goes. It stands on the floor; clicked near one of your room's walls, it
+   backs onto the wall facing into the room. The 3D view must be open the
+   first time, to list the game's props. The "..." next to a selected
+   entity's Model swaps it for another prop.
 7. Watch the Problems tab. Fix every red error. Read the warnings.
 8. Save (Ctrl+S).
 

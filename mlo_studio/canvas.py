@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import tkinter as tk
 
-from . import buildings, walls
+from . import buildings, cwview, propbrowser, walls
 from .model import (Building, BoxArea, BuildingMove, Room, Portal, Opening, Entity, TextureArea, LIMBO,
                     polygon_problem)
 
@@ -574,6 +574,12 @@ class PlanCanvas(tk.Canvas):
             sx, sy = self.snap_point(wx, wy, edges=False)
             r = p.room_at(sx, sy)
             e = Entity(self.app.last_archetype or "my_prop", sx, sy, r.z1 if r else 0.0)
+            if walls.wall_of(p, e) is None:  # a prop: on the floor, backed onto a wall if near one
+                prop = cwview.find_prop(e.archetype)
+                e.z = propbrowser.floor_z(e.z, prop)
+                snapped = propbrowser.snap_to_wall(p, wx, wy, prop)
+                if snapped:
+                    e.x, e.y, e.heading = snapped
             p.entities.append(e)
             self.app.select(e)
             self.app.changed()

@@ -17,7 +17,8 @@ from .canvas import PlanCanvas, move_offset
 from .elevation import ElevationCanvas
 from .xmlgen import build_ytyp, build_ymap, ymap_name, ytyp_name
 from .packager import build_resource, CONVERTED_PREFIX
-from . import buildings, cwconvert, cwview, gamefiles, meshgen, setup_check, texpicker, walls
+from . import (buildings, cwconvert, cwview, gamefiles, meshgen, propbrowser, setup_check, texpicker,
+               walls)
 from .validate import validate_project, scan_resource, ERROR, WARN, INFO, NAME_RE
 from .cwbridge import read_mlo_names, import_ytyp, apply_ymap_placement, parse_coords
 from .history import History
@@ -169,7 +170,7 @@ class PropsPanel(ttk.Frame):
                 rooms.insert(0, (label, UNLISTED))
             fields = [
                 ("Locked", "locked", "bool", None),
-                ("Model (archetype)", "archetype", "str", None),
+                ("Model (archetype)", "archetype", "archetype", None),
                 ("X", "x", "float", None), ("Y", "y", "float", None),
                 ("Z", "z", "float", None),
                 ("Heading (deg)", "heading", "float", None),
@@ -330,7 +331,11 @@ class PropsPanel(ttk.Frame):
         else:
             v = tk.StringVar()
             ent = ttk.Entry(self, textvariable=v)
-            ent.grid(row=row, column=1, sticky="ew", columnspan=1 if kind == "folder" else 2)
+            ent.grid(row=row, column=1, sticky="ew", columnspan=1 if kind in ("folder", "archetype") else 2)
+            if kind == "archetype":  # typed, or chosen from the game's props
+                ttk.Button(self, text="...", width=3,
+                           command=lambda: self.app.browse_props(change=self._target())).grid(
+                    row=row, column=2)
             ent.bind("<Return>", lambda e: self._apply(attr, kind))
             ent.bind("<FocusOut>", lambda e: self._apply(attr, kind))
             if kind == "folder":
@@ -661,6 +666,8 @@ class App(tk.Tk):
         tm.add_command(label="Pick position in the 3D view", command=self.pick_position)
         tm.add_command(label="Add the game's building (select it in the 3D view)",
                        command=self.pick_building)
+        tm.add_command(label="Browse the game's props...", accelerator="B",
+                       command=self.browse_props)
         tm.add_separator()
         tm.add_command(label="Check resource folder...", command=self.scan_folder)
         tm.add_separator()
@@ -690,6 +697,7 @@ class App(tk.Tk):
         for key, label in TOOLS:
             ttk.Radiobutton(bar, text=label, value=key, variable=self.tool_var,
                             style="Toolbutton", command=self._tool_changed).pack(side="left", padx=2)
+        ttk.Button(bar, text="Props...  (B)", command=self.browse_props).pack(side="left", padx=2)
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
         ttk.Label(bar, text="Snap").pack(side="left")
         self.snap_var = tk.StringVar(value="0.25 m")
@@ -827,6 +835,8 @@ class App(tk.Tk):
         if k in TOOL_KEYS:
             self.tool_var.set(TOOL_KEYS[k])
             self._tool_changed()
+        elif k == "b":
+            self.browse_props()
         elif k == "delete":
             self.delete_selected()
         elif k == "escape" and self.canvas.calib_points is not None:
@@ -1777,6 +1787,25 @@ class App(tk.Tk):
         self.select(e)
         self.changed()
         self.set_status(f"This wall now has its own type, '{name}_{n}'.")
+
+    def browse_props(self, change=None):
+        """The prop browser (propbrowser.py). The chosen prop is placed with
+        the next click, or, with `change` (an entity), replaces its model."""
+        name = propbrowser.choose(self, change.archetype if change is not None else self.last_archetype,
+                                  title="Change the model" if change is not None else "The game's props")
+        if not name:
+            return
+        self.last_archetype = name
+        if change is not None:
+            if change.archetype != name:
+                change.archetype = name
+                self.changed()
+                self.props.refresh_values()
+            return
+        self.tool_var.set("entity")
+        self._tool_changed()
+        self.set_status(f"Click in the top view to place {name}. It stands on the floor; clicked "
+                        "near a wall, it backs onto it, facing into the room.")
 
     def place_wall(self, name):
         self.last_archetype = name

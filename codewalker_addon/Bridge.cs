@@ -310,6 +310,12 @@ namespace MloStudio.CodeWalker
                 case "textures":
                     WriteTextures(f[1], f[2]);
                     break;
+                case "props":  // every archetype the game defines (MLO Studio's prop browser)
+                    WriteProps(f[1]);
+                    break;
+                case "propmesh":  // one's most detailed model, for its preview
+                    WritePropMesh(f[1], f[2]);
+                    break;
                 case "quit":
                     // CodeWalker asks "Are you sure you want to quit?" while any
                     // project is open. Ours is only MLO Studio's copy, so close it
@@ -629,6 +635,71 @@ namespace MloStudio.CodeWalker
             var sb = new StringBuilder();
             foreach (var e in wf.GameFileCache.YtdDict.Values)
                 sb.Append(Path.GetFileNameWithoutExtension(e.Name)).Append('\t').Append(e.Path).Append('\n');
+            WriteWhole(file, sb.ToString());
+        }
+
+        // name, its .ytyp, its box (min x y z, max x y z), and "time" for those
+        // shown at some hours only. MLO archetypes (whole interiors) left out.
+        void WriteProps(string file)
+        {
+            var dict = typeof(CW.GameFiles.GameFileCache)
+                .GetField("archetypeDict", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?.GetValue(wf.GameFileCache) as System.Collections.Generic.Dictionary<uint, CW.GameFiles.Archetype>;
+            var sb = new StringBuilder();
+            var ci = CultureInfo.InvariantCulture;
+            foreach (var a in dict?.Values ?? Enumerable.Empty<CW.GameFiles.Archetype>())
+            {
+                if (a == null || a is CW.GameFiles.MloArchetype || string.IsNullOrEmpty(a.Name)) continue;
+                var where = a.Ytyp?.RpfFileEntry?.Path ?? a.Ytyp?.FilePath ?? "";
+                sb.Append(a.Name).Append('\t').Append(where).Append('\t')
+                  .Append(string.Format(ci, "{0:0.###} {1:0.###} {2:0.###}\t{3:0.###} {4:0.###} {5:0.###}",
+                          a.BBMin.X, a.BBMin.Y, a.BBMin.Z, a.BBMax.X, a.BBMax.Y, a.BBMax.Z))
+                  .Append('\t').Append(a is CW.GameFiles.TimeArchetype ? "time" : "")
+                  .Append('\n');
+            }
+            WriteWhole(file, sb.ToString());
+        }
+
+        const int MeshLimit = 30000;  // triangles: enough for a preview
+
+        // "v x y z" corners and "f a b c" triangles of the archetype's most
+        // detailed model. Nothing written while CodeWalker is still loading it:
+        // MLO Studio asks again.
+        void WritePropMesh(string name, string file)
+        {
+            var cache = wf.GameFileCache;
+            var arch = cache.GetArchetype(CW.GameFiles.JenkHash.GenHash(name.ToLowerInvariant()));
+            if (arch == null)
+            {
+                WriteWhole(file, "missing\n");
+                return;
+            }
+            var drawable = cache.TryGetDrawable(arch);
+            if (drawable == null) return;  // loading
+            var models = drawable.DrawableModels?.High ?? drawable.AllModels;
+            var sb = new StringBuilder();
+            var ci = CultureInfo.InvariantCulture;
+            int baseIndex = 0, tris = 0;
+            foreach (var model in models ?? new CW.GameFiles.DrawableModel[0])
+            {
+                foreach (var g in model?.Geometries ?? new CW.GameFiles.DrawableGeometry[0])
+                {
+                    var vd = g?.VertexData;
+                    var idx = g?.IndexBuffer?.Indices;
+                    if (vd?.VertexBytes == null || idx == null || vd.VertexStride < 12) continue;
+                    for (int i = 0; i < vd.VertexCount; i++)
+                    {
+                        int o = i * vd.VertexStride;
+                        sb.Append(string.Format(ci, "v {0:0.####} {1:0.####} {2:0.####}\n",
+                            BitConverter.ToSingle(vd.VertexBytes, o), BitConverter.ToSingle(vd.VertexBytes, o + 4),
+                            BitConverter.ToSingle(vd.VertexBytes, o + 8)));
+                    }
+                    for (int t = 0; t + 2 < idx.Length && tris < MeshLimit; t += 3, tris++)
+                        sb.Append("f ").Append(baseIndex + idx[t]).Append(' ').Append(baseIndex + idx[t + 1])
+                          .Append(' ').Append(baseIndex + idx[t + 2]).Append('\n');
+                    baseIndex += vd.VertexCount;
+                }
+            }
             WriteWhole(file, sb.ToString());
         }
 
